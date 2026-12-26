@@ -12,7 +12,7 @@ from typing import Any
 from hmac import digest
 from pytest import fixture
 
-BINARY = Path(__file__).parent.parent / "target/release/stash"
+BINARY = Path(__file__).parent.parent / "target/release/sprout"
 HOST = "maple.example.ts.net"
 LOGIN = "brian@example.com"
 
@@ -35,7 +35,7 @@ class App:
     def settings(folder: Path) -> dict[str, str]:
         """a complete set of good settings."""
         return {
-            "STASH_KEY": "ab" * 32, "PLAID_CLIENT_ID": "test-client", "PLAID_SECRET": "test-secret",
+            "SPROUT_KEY": "ab" * 32, "PLAID_CLIENT_ID": "test-client", "PLAID_SECRET": "test-secret",
             "PUBLIC_URL": f"https://{HOST}", "ALLOWED_LOGINS": LOGIN, "DATA_DIR": str(folder),
             "PATH": "/usr/bin:/bin", "TZ": "America/New_York",
             # no nightly run in the middle of a test
@@ -128,8 +128,8 @@ class App:
 
     def sql(self, query: str) -> list[Any]:
         """works straight on the database, which takes the key."""
-        key = digest(bytes.fromhex(self.env["STASH_KEY"]), b"database", "sha256").hex()
-        file = self.folder / ("stash-demo.db" if self.env.get("DEMO") == "on" else "stash-production.db")
+        key = digest(bytes.fromhex(self.env["SPROUT_KEY"]), b"database", "sha256").hex()
+        file = self.folder / ("sprout-demo.db" if self.env.get("DEMO") == "on" else "sprout-production.db")
         script = f""".bail on\nPRAGMA key = "x'{key}'";\n.timeout 5000\n.mode json\n{query};\n"""
         done = run(["sqlcipher", str(file)], input=script, capture_output=True, text=True, timeout=20)
         assert done.returncode == 0, done.stderr
@@ -376,7 +376,7 @@ def test_survives_restart_and_wrong_key(app: App) -> None:
     app.plaid.add("visabank", added=[tx("t", "visa", 1, 0, "A", "FOOD_AND_DRINK_COFFEE")])
     app.connect("visabank", ["3333"])
     app.stop()
-    assert "STASH_KEY" in refused_start(app.folder, {"STASH_KEY": "cd" * 32})
+    assert "SPROUT_KEY" in refused_start(app.folder, {"SPROUT_KEY": "cd" * 32})
     app.start()
     assert len(recent(app)) == 1
     assert app.post("/api/sync", {}) == {"updated": 1, "failed": 0}
@@ -413,7 +413,7 @@ def test_search_filters_and_csv(app: App) -> None:
 
 def test_bad_settings_stop_the_start(tmp_path: Path) -> None:
     """a missing or unsafe setting is explained instead of guessed."""
-    for change, expected in [({"STASH_KEY": "short"}, "STASH_KEY"), ({"PUBLIC_URL": "http://x"}, "PUBLIC_URL"),
+    for change, expected in [({"SPROUT_KEY": "short"}, "SPROUT_KEY"), ({"PUBLIC_URL": "http://x"}, "PUBLIC_URL"),
                              ({"ALLOWED_LOGINS": ","}, "ALLOWED_LOGINS"), ({"PLAID_SECRET": ""}, "PLAID_SECRET"),
                              ({"PLAID_TEST_URL": "https://evil.example"}, "127.0.0.1")]:
         assert expected in refused_start(tmp_path, change)

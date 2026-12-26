@@ -2,7 +2,7 @@
 
 use crate::session::{Attempt, DEMO_CODE, has_demo_code, is_enrolled, is_signed_in, sign_in, sign_out};
 use crate::plaid::{PlaidError, exchange, link_token, remove};
-use crate::categories::{MOVE, UNCATEGORIZED, is_known};
+use crate::categories::{GROUPS, MOVE, UNCATEGORIZED, is_known};
 use crate::store::{match_transfers, meta, set_meta};
 use crate::date::{local_now, unix_now};
 use crate::http::{Request, Response};
@@ -10,6 +10,8 @@ use crate::crypto::{open, seal};
 use crate::json::{Json, obj};
 use crate::config::Config;
 use crate::ai::understand;
+use crate::trends::trends;
+use crate::plan;
 use crate::sync::App;
 use std::sync::Arc;
 use crate::report;
@@ -20,6 +22,9 @@ const LINK_LIFETIME: i64 = 30 * 60;
 
 /// plenty for a sentence, and too little to stuff the model with
 const MAX_QUESTION: usize = 300;
+
+/// a million dollars a month, in cents. anything above is a typo
+const MAX_LIMIT: i64 = 100_000_000;
 
 /// only /connect may load plaid's sign-in. that page shares our address, so its scripts are
 /// held to the linking requests by the path at the end of LINKING, and `isolated` keeps
@@ -65,7 +70,7 @@ fn refuse<T>(status: u16, message: &str) -> Result<T, Refusal> {
 fn check(config: &Config, request: &Request) -> Result<String, &'static str> {
     // stops other sites from pointing their own domain at this server
     if request.header("host").map(str::to_lowercase).as_deref() != Some(&*config.public_host) {
-        return Err("Open Stash at its own address.");
+        return Err("Open Sprout at its own address.");
     }
     // tailscale serve sets this header itself and removes any copy a visitor sends
     let login = if config.demo {
@@ -77,7 +82,7 @@ fn check(config: &Config, request: &Request) -> Result<String, &'static str> {
             .map(str::to_lowercase)
     };
     let Some(login) = login.filter(|login| config.logins.contains(login)) else {
-        return Err("This Tailscale login isn't allowed to use Stash.");
+        return Err("This Tailscale login isn't allowed to use Sprout.");
     };
     if request.method == "POST" {
         // browsers always send origin on a post, so another site can't press our buttons
@@ -86,7 +91,7 @@ fn check(config: &Config, request: &Request) -> Result<String, &'static str> {
             .header("content-type")
             .is_some_and(|t| t.starts_with("application/json"));
         if ours.as_deref() != Some(&*config.public_url) || !json {
-            return Err("This request didn't come from Stash's own page.");
+            return Err("This request didn't come from Sprout's own page.");
         }
     }
     Ok(login)
@@ -96,9 +101,9 @@ fn check(config: &Config, request: &Request) -> Result<String, &'static str> {
 /// host. the demo on plain http can't have that.
 fn cookie_name(config: &Config) -> &'static str {
     if config.public_url.starts_with("https:") {
-        "__Host-stash"
+        "__Host-sprout"
     } else {
-        "stash-demo"
+        "sprout-demo"
     }
 }
 
@@ -170,6 +175,7 @@ fn route(app: &Arc<App>, request: &Request) -> Response {
         ("GET", "/") => page(&app.config, include_str!("../web/index.html")),
         ("GET", "/connect") => page(&app.config, include_str!("../web/connect.html")),
         ("GET", "/app.js") => Response::new(200, SCRIPT, include_str!("../web/app.js")),
+        ("GET", "/icons.js") => Response::new(200, SCRIPT, include_str!("../web/icons.js")),
         ("GET", "/connect.js") => Response::new(200, SCRIPT, include_str!("../web/connect.js")),
         ("GET", "/style.css") => Response::new(
             200,
@@ -210,7 +216,7 @@ fn enter(app: &App, login: &str, request: &Request) -> Result<Response, Refusal>
             refuse(
                 429,
                 &format!(
-                    "Too many wrong codes. Try again in {minutes} minute{}, or run stash unlock on the server.",
+                    "Too many wrong codes. Try again in {minutes} minute{}, or run sprout unlock on the server.",
                     if minutes == 1 { "" } else { "s" }
                 ),
             )
@@ -245,7 +251,7 @@ fn private(app: &Arc<App>, login: &str, request: &Request) -> Result<Response, R
         ("GET", "/api/export.csv") => match report::csv(&app.db()) {
             Ok(text) => {
                 let mut file = Response::new(200, "text/csv; charset=utf-8", text);
-                let name = "attachment; filename=\"stash.csv\"".to_string();
+                let name = "attachment; filename=\"sprout.csv\"".to_string();
                 file.headers.push(("Content-Disposition", name));
                 file
             }
@@ -272,6 +278,8 @@ fn read(app: &App, request: &Request) -> Answer {
     match request.path.as_str() {
         "/api/home" => Ok(report::home(&app.db(), request, today)?),
         "/api/activity" => Ok(report::activity(&app.db(), request, today)?),
+        "/api/plan" => Ok(plan::plan(&app.db(), today)?),
+        "/api/trends" => Ok(trends(&app.db(), today)?),
         "/api/accounts" => Ok(report::accounts(&app.db())?),
         "/api/ai" => Ok(ai_status(app)),
         "/api/categories" => Ok(report::categories()),
@@ -288,6 +296,7 @@ fn write(app: &Arc<App>, request: &Request) -> Answer {
     match request.path.as_str() {
         "/api/sync" => sync_now(app),
         "/api/category" => set_category(app, &body),
+        "/api/limit" => set_limit(app, &body),
         "/api/transfer" => decide_transfer(app, &body),
         "/api/guesses" => accept_guesses(app, &body),
         "/api/ask" => ask(app, &body),
@@ -349,6 +358,23 @@ fn set_category(app: &App, body: &Json) -> Answer {
         }
         match_transfers(&db)
     })?;
+    Ok(obj([("ok", true.into())]))
+}
+
+/// sets or removes a group's monthly limit.
+fn set_limit(app: &App, body: &Json) -> Answer {
+    let group = field(body, "group")?;
+    if !GROUPS.iter().any(|known| known.slug == group) {
+        return refuse(400, "That group doesn't exist.");
+    }
+    let amount = match body.get("amount") {
+        Json::Null => None,
+        amount => match amount.int() {
+            Some(cents) if (1..=MAX_LIMIT).contains(&cents) => Some(cents),
+            _ => return refuse(400, "A limit must be between $0.01 and $1,000,000."),
+        },
+    };
+    plan::set_limit(&app.db(), group, amount)?;
     Ok(obj([("ok", true.into())]))
 }
 

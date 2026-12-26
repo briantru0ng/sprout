@@ -68,7 +68,7 @@ pub fn address(login: &str, secret: &[u8]) -> String {
         })
         .collect();
     format!(
-        "otpauth://totp/Stash:{label}?secret={}&issuer=Stash",
+        "otpauth://totp/Sprout:{label}?secret={}&issuer=Sprout",
         base32(secret)
     )
 }
@@ -120,7 +120,7 @@ mod tests {
         assert_eq!(base32(b"foob"), "MZXW6YQ");
         assert_eq!(
             address("a+b@c.d", b"fooba"),
-            "otpauth://totp/Stash:a%2Bb%40c.d?secret=MZXW6YTB&issuer=Stash"
+            "otpauth://totp/Sprout:a%2Bb%40c.d?secret=MZXW6YTB&issuer=Sprout"
         );
     }
 }

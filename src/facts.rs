@@ -4,7 +4,8 @@ use crate::categories::GROUPS;
 use crate::date::{Day, format as format_day, month_start, to_ymd};
 use std::collections::{BTreeMap, HashMap};
 use crate::json::{Json, obj};
-use crate::sqlite::Db;
+use crate::plan::limits;
+use crate::sqlite::{Db, Row};
 
 /// how many earlier months "usual" is based on
 const USUAL_MONTHS: i64 = 3;
@@ -12,6 +13,10 @@ const USUAL_MONTHS: i64 = 3;
 const MIN_CHANGE: i64 = 4000;
 const BIG_PURCHASE: i64 = 10_000;
 const MAX_FACTS: usize = 8;
+/// a limit you set yourself outranks anything worked out from habits
+const LIMIT_SCORE: i64 = 1_000_000;
+/// a charge older than this no longer counts as running
+const RUNNING: Day = 35;
 
 /// one sentence, with a score for how much it matters.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,7 +66,7 @@ fn short_day(day: Day) -> String {
 }
 
 /// spending per group over some days.
-fn group_totals(db: &Db, span: Span) -> Result<HashMap<String, i64>, String> {
+pub fn group_totals(db: &Db, span: Span) -> Result<HashMap<String, i64>, String> {
     let sql = "SELECT category, SUM(amount) FROM ledger
         WHERE kind = 'spend' AND day >= ? AND day < ? GROUP BY category";
     let mut totals = HashMap::new();
@@ -77,10 +82,35 @@ fn group_totals(db: &Db, span: Span) -> Result<HashMap<String, i64>, String> {
     Ok(totals)
 }
 
+/// the first day anything is known about.
+pub fn oldest_day(db: &Db) -> Result<Option<Day>, String> {
+    let rows = db.rows("SELECT MIN(day) FROM transactions", &[])?;
+    Ok(rows.first().and_then(|row| row.opt_int(0)))
+}
+
+/// groups that went past the limit set for them.
+fn over_limit(db: &Db, month: Span) -> Result<Vec<Fact>, String> {
+    let (limits, spent) = (limits(db)?, group_totals(db, month)?);
+    let over = GROUPS.iter().filter_map(|group| {
+        let limit = *limits.get(group.slug)?;
+        let over = spent.get(group.slug)? - limit;
+        (over > 0).then(|| Fact {
+            id: format!("limit-{}", group.slug),
+            text: format!(
+                "{}: {} over your {} limit.",
+                group.name,
+                money(over),
+                money(limit)
+            ),
+            score: LIMIT_SCORE + over,
+        })
+    });
+    Ok(over.collect())
+}
+
 /// groups that are well above or below the same days of earlier months.
 fn unusual_groups(db: &Db, month: Span) -> Result<Vec<Fact>, String> {
-    let oldest = db.rows("SELECT MIN(day) FROM transactions", &[])?;
-    let Some(oldest) = oldest.first().and_then(|row| row.opt_int(0)) else {
+    let Some(oldest) = oldest_day(db)? else {
         return Ok(vec![]);
     };
     let mut earlier = Vec::new();
@@ -136,26 +166,28 @@ fn unusual_groups(db: &Db, month: Span) -> Result<Vec<Fact>, String> {
 }
 
 /// a charge that comes back every month.
-struct Repeat {
+pub struct Repeat {
     key: String,
-    merchant: String,
-    amount: i64,
+    pub merchant: String,
+    pub category: String,
+    pub account: String,
+    pub amount: i64,
     before: i64,
-    day: Day,
+    pub day: Day,
     /// the two charges before the latest were identical, so this is a set price
     is_fixed: bool,
 }
 
 /// finds merchants whose last three charges were about a month apart and of similar size.
-fn repeats(db: &Db, until: Day) -> Result<Vec<Repeat>, String> {
-    let sql = "SELECT merchant_key, merchant, amount, day FROM ledger
+/// one that has been quiet for more than `quiet` days is taken as cancelled.
+pub fn repeats(db: &Db, until: Day, quiet: Day) -> Result<Vec<Repeat>, String> {
+    let sql = "SELECT merchant_key, merchant, amount, day, category, account_id FROM ledger
         WHERE kind = 'spend' AND amount > 0 AND day >= ? AND day < ? ORDER BY day";
-    let mut charges: BTreeMap<String, Vec<(String, i64, Day)>> = BTreeMap::new();
-    for row in db.rows(sql, &[(until - 110).into(), until.into()])? {
-        charges
-            .entry(row.text(0))
-            .or_default()
-            .push((row.text(1), row.int(2), row.int(3)));
+    let mut charges: BTreeMap<String, Vec<(Row, i64, Day)>> = BTreeMap::new();
+    // two gaps of up to 35 days have to fit before the quiet stretch
+    for row in db.rows(sql, &[(until - 75 - quiet).into(), until.into()])? {
+        let (key, amount, day) = (row.text(0), row.int(2), row.int(3));
+        charges.entry(key).or_default().push((row, amount, day));
     }
     let mut found = Vec::new();
     for (key, list) in charges {
@@ -169,11 +201,13 @@ fn repeats(db: &Db, until: Day) -> Result<Vec<Repeat>, String> {
             && similar(first.1, second.1)
             && similar(second.1, last.1)
             // still running, not something cancelled a while ago
-            && until - last.2 <= 35
+            && until - last.2 <= quiet
         {
             found.push(Repeat {
                 key,
-                merchant: last.0.clone(),
+                merchant: last.0.text(1),
+                category: last.0.text(4),
+                account: last.0.text(5),
                 amount: last.1,
                 before: second.1,
                 day: last.2,
@@ -187,7 +221,8 @@ fn repeats(db: &Db, until: Day) -> Result<Vec<Repeat>, String> {
 /// everything worth saying about a month, most important first.
 pub fn find(db: &Db, month: Span) -> Result<Vec<Fact>, String> {
     let mut facts = unusual_groups(db, month)?;
-    let repeats = repeats(db, month.to)?;
+    facts.extend(over_limit(db, month)?);
+    let repeats = repeats(db, month.to, RUNNING)?;
     for (i, repeat) in repeats.iter().enumerate() {
         let rise = repeat.amount - repeat.before;
         if repeat.is_fixed && rise >= 50 && repeat.day >= month.from {

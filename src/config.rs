@@ -3,6 +3,7 @@
 use crate::crypto::{Key, derive, parse_key};
 use crate::ollama::Ollama;
 use std::env::var;
+use std::path::Path;
 
 /// everything the app needs to run.
 pub struct Config {
@@ -67,6 +68,16 @@ fn parse_address(text: &str, demo: bool) -> Option<(String, String)> {
     Some((url, host))
 }
 
+/// the database file. one from when the app was called stash stays in use under its old name,
+/// because starting a new one beside it would look like lost history.
+fn database_path(folder: &str, file: &str) -> String {
+    let [new, old] = ["sprout", "stash"].map(|app| format!("{folder}/{app}-{file}.db"));
+    if !Path::new(&new).exists() && Path::new(&old).exists() {
+        return old;
+    }
+    new
+}
+
 /// turns hh:mm into minutes after midnight.
 fn parse_time(text: &str) -> Option<i64> {
     let (hour, minute) = text.split_once(':')?;
@@ -118,7 +129,9 @@ impl Config {
             Ok(url) => Some(Ollama::new(&url, &or("OLLAMA_MODEL", "qwen3.5:9b"))?),
             Err(_) => None,
         };
-        let key = parse_key(&need("STASH_KEY")?).ok_or("STASH_KEY must be 64 hex characters")?;
+        // the app used to be called stash, and settings from then still work
+        let key = need("SPROUT_KEY").or_else(|e| need("STASH_KEY").map_err(|_| e))?;
+        let key = parse_key(&key).ok_or("SPROUT_KEY must be 64 hex characters")?;
         let plaid = |name: &str| if demo { Ok(String::new()) } else { need(name) };
         // separate files, so made-up or sandbox data can't mix with real accounts
         let file = if demo { "demo" } else { &environment };
@@ -130,7 +143,7 @@ impl Config {
             port: or("PORT", "8080")
                 .parse()
                 .map_err(|_| "PORT must be a number")?,
-            database: format!("{}/stash-{file}.db", or("DATA_DIR", "/data")),
+            database: database_path(&or("DATA_DIR", "/data"), file),
             sync_minute: parse_time(&or("SYNC_TIME", "02:00")).ok_or("SYNC_TIME must be hh:mm")?,
             plaid_client: plaid("PLAID_CLIENT_ID")?,
             plaid_secret: plaid("PLAID_SECRET")?,

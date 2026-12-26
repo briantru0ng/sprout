@@ -1,8 +1,8 @@
 # run ./setup.sh first: it writes the .env this file reads.
 services:
-  stash:
+  sprout:
     build: .
-    image: stash:local
+    image: sprout:local
     restart: unless-stopped
     init: true
     env_file: .env

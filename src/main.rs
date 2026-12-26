@@ -1,4 +1,4 @@
-//! stash: your own accounts in one place, read-only, on your own machine.
+//! sprout: your own accounts in one place, read-only, on your own machine.
 
 mod ai;
 mod api;
@@ -13,6 +13,7 @@ mod http;
 mod json;
 mod ollama;
 mod plaid;
+mod plan;
 mod report;
 mod session;
 mod sqlite;
@@ -20,6 +21,7 @@ mod store;
 mod sync;
 mod totp;
 mod transfers;
+mod trends;
 
 use crate::sync::{App, schedule};
 use crate::config::Config;
@@ -38,7 +40,7 @@ fn run() -> Result<(), String> {
         [] => {}
         ["enroll", login] => return session::enroll(&db, &config, login),
         ["unlock", login] => return session::unlock(&db, &config, login),
-        _ => return Err("use stash enroll <login> or stash unlock <login>".into()),
+        _ => return Err("use sprout enroll <login> or sprout unlock <login>".into()),
     }
     let address = ("0.0.0.0", config.port);
     let listener = TcpListener::bind(address).map_err(|e| format!("port {}: {e}", config.port))?;

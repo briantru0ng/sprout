@@ -161,7 +161,7 @@ fn known<'a>(config: &'a Config, login: &str) -> Result<&'a str, String> {
             "ALLOWED_LOGINS has"
         };
         format!(
-            "{wanted} can't use stash. {from} {}",
+            "{wanted} can't use sprout. {from} {}",
             config.logins.join(", ")
         )
     })
@@ -194,7 +194,7 @@ pub fn enroll(db: &Db, config: &Config, login: &str) -> Result<(), String> {
     if !draw(&address(login, &secret)) {
         println!("(couldn't draw the qr code, so add it by hand)");
     }
-    println!("\nOr type it in. Account name: Stash ({login})");
+    println!("\nOr type it in. Account name: Sprout ({login})");
     println!("Secret key: {}\n", base32(&secret));
     for _ in 0..3 {
         print!("6-digit code the app shows now: ");
@@ -231,7 +231,7 @@ pub fn unlock(db: &Db, config: &Config, login: &str) -> Result<(), String> {
     let sql = "UPDATE authenticators SET failures = 0, locked_until = 0 WHERE login = ?";
     match db.run(sql, &[login.into()])? {
         0 => Err(format!(
-            "{login} has no authenticator yet, run stash enroll {login}"
+            "{login} has no authenticator yet, run sprout enroll {login}"
         )),
         _ => {
             println!("✅ SUCCESS: {login} can try again");

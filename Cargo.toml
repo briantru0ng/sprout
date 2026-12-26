@@ -1,5 +1,5 @@
 [package]
-name = "stash"
+name = "sprout"
 version = "0.1.0"
 edition = "2024"
 description = "self-hosted view of your own accounts, fed by plaid"

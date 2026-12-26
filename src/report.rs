@@ -189,7 +189,7 @@ fn net_worth_on(db: &Db, day: Day) -> Result<Option<i64>, String> {
 }
 
 /// the connections and their health.
-fn banks(db: &Db) -> Result<Json, String> {
+pub fn banks(db: &Db) -> Result<Json, String> {
     let sql = "SELECT id, name, status, error, synced_at, complete FROM items ORDER BY created_at";
     let banks = db.rows(sql, &[])?.into_iter().map(|row| {
         obj([

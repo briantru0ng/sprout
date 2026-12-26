@@ -69,6 +69,11 @@ CREATE TABLE IF NOT EXISTS rules (
     merchant_key TEXT PRIMARY KEY,
     category TEXT NOT NULL
 );
+-- the most you want to spend on a group each month, in cents
+CREATE TABLE IF NOT EXISTS limits (
+    category TEXT PRIMARY KEY,
+    amount INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS balances (
     account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     day INTEGER NOT NULL,
@@ -161,7 +166,7 @@ pub fn open(path: &str, key: &Key) -> Result<Db, String> {
     if db.rows(has_confidence, &[])?.is_empty() {
         db.exec("ALTER TABLE transactions ADD COLUMN confidence TEXT NOT NULL DEFAULT ''")?;
     }
-    // in one step, because `stash enroll` opens the database while the app is using it
+    // in one step, because `sprout enroll` opens the database while the app is using it
     db.atomic(|| db.exec(&ledger_view()))?;
     Ok(db)
 }

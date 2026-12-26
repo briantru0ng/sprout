@@ -14,10 +14,10 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends libsqlcipher1 libssl3t64 qrencode curl ca-certificates tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o 10001 -g 10001 -m 700 /data
-COPY --from=build /src/target/release/stash /usr/local/bin/stash
+COPY --from=build /src/target/release/sprout /usr/local/bin/sprout
 USER 10001:10001
 VOLUME /data
 EXPOSE 8080
 HEALTHCHECK --interval=60s --timeout=5s --start-period=10s \
     CMD ["curl", "-qfsS", "-o", "/dev/null", "http://127.0.0.1:8080/healthz"]
-CMD ["stash"]
+CMD ["sprout"]

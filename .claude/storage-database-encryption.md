@@ -1,7 +1,7 @@
 # storage-database-encryption
 
 ## Purpose
-makes the database file, and any copy of it, unreadable without `STASH_KEY`.
+makes the database file, and any copy of it, unreadable without `SPROUT_KEY`.
 
 ## Where it lives
 - `src/sqlite.rs`: `Db::open` sets the key and checks that encryption is really on
@@ -14,6 +14,8 @@ makes the database file, and any copy of it, unreadable without `STASH_KEY`.
 ## Constraints & decisions
 - sqlcipher replaces sqlite with the same functions, so there's still no crate
 - the labels given to `derive` can't change, or existing data can't be opened
+- the app was once called stash: `src/config.rs` still accepts `STASH_KEY` and `stash-*.db`, so an
+  older install keeps its history
 - the key is in `.env` on the same machine: this protects copies, not a taken-over server
 - temporary data stays in memory, or it would be written unencrypted
 

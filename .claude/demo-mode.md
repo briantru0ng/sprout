@@ -9,7 +9,7 @@ shows the whole app with made-up data, for testing without a bank, plaid or tail
 - `src/sync.rs`: `sync_item` asks `demo::fetch` instead of plaid
 
 ## Behavior
-- login `demo`, code `000000`, until `stash enroll demo` replaces it
+- login `demo`, code `000000`, until `sprout enroll demo` replaces it
 - data has plaid's shape and goes through `save_sync`, so the real logic runs on it
 - the same day always gets the same purchases. the cursor is the last day made
 - the second bank always wants a new sign-in

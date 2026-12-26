@@ -118,7 +118,7 @@ pub fn redirect_uri(config: &Config) -> String {
 /// starts a bank sign-in. with a token, repairs that connection instead of making one.
 pub fn link_token(config: &Config, existing: Option<&str>) -> Result<String, PlaidError> {
     let mut request = body([
-        ("client_name", "Stash".into()),
+        ("client_name", "Sprout".into()),
         ("language", "en".into()),
         ("country_codes", vec!["US".into()].into()),
         ("user", obj([("client_user_id", "owner".into())])),

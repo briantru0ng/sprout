@@ -172,7 +172,7 @@ impl Db {
         db.rows("SELECT COUNT(*) FROM sqlite_master", &[])
             .map_err(|e| {
                 format!(
-                    "can't open the database. was STASH_KEY changed, or is it not encrypted? ({e})"
+                    "can't open the database. was SPROUT_KEY changed, or is it not encrypted? ({e})"
                 )
             })?;
         // sorting must not spill readable rows into temporary files

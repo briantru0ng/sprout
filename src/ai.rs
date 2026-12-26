@@ -285,6 +285,14 @@ pub fn insights(db: &Db, month: Span) -> Result<Json, String> {
     if shown.is_empty() {
         shown = facts.iter().take(3).collect();
     }
+    // the model may not leave out a limit you set yourself
+    let mut limits: Vec<&Fact> = facts
+        .iter()
+        .filter(|f| f.id.starts_with("limit-"))
+        .collect();
+    shown.retain(|fact| !limits.contains(fact));
+    limits.append(&mut shown);
+    let shown = limits;
     let texts: Vec<Json> = shown.iter().map(|fact| fact.text.as_str().into()).collect();
     Ok(obj([
         ("headline", headline.into()),

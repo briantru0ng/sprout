@@ -4,6 +4,7 @@
 use crate::date::{Day, format, local_now, month_start, parse, to_ymd, unix_now};
 use crate::plaid::{Changes, PlaidError};
 use crate::json::{Json, obj};
+use crate::plan::set_limit;
 use crate::crypto::seal;
 use crate::sync::App;
 
@@ -375,6 +376,10 @@ pub fn prepare(app: &App) -> Result<(), String> {
     }
     app.sync(None)?;
     let db = app.db();
+    // one comfortable, one tight and one already passed, so each state can be seen
+    for (group, limit) in [("home", 185_000), ("food", 90_000), ("shopping", 5_000)] {
+        set_limit(&db, group, Some(limit))?;
+    }
     let today = local_now().0;
     // balances are normally recorded night by night, so give the past some too
     for back in 0..MONTHS {

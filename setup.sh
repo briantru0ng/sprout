@@ -27,7 +27,7 @@ if [[ "$plaid_env" == demo ]]; then
 # on shows made-up data and uses no real accounts. for the real thing, delete this file
 # and run ./setup.sh again
 DEMO=on
-STASH_KEY=$key
+SPROUT_KEY=$key
 PUBLIC_URL=http://localhost:3000
 TZ=America/New_York
 ENV
@@ -61,7 +61,7 @@ fi
 cat > .env <<ENV
 # on shows made-up data instead of your accounts
 DEMO=off
-STASH_KEY=$key
+SPROUT_KEY=$key
 PUBLIC_URL=${public_url%/}
 ALLOWED_LOGINS=$login
 PLAID_ENV=$plaid_env
@@ -75,4 +75,4 @@ ENV
 
 echo "✅ SUCCESS: wrote .env. save a copy in vaultwarden now: without its key, all your history is lost"
 echo "🔗 NEXT: allow ${public_url%/}/connect as a redirect uri in plaid's dashboard"
-echo "🔑 THEN: once it's running, set up your sign-in with: sudo docker compose exec stash stash enroll $login"
+echo "🔑 THEN: once it's running, set up your sign-in with: sudo docker compose exec sprout sprout enroll $login"

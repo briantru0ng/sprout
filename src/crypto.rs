@@ -205,7 +205,7 @@ pub fn open(key: &Key, label: &str, sealed: &str) -> Result<String, String> {
         .split_first_chunk::<TAG>()
         .ok_or("stored secret is damaged")?;
     let plain = cipher(key, nonce, label.as_bytes(), body, &mut tag.clone(), false)
-        .map_err(|_| "can't decrypt a stored secret, was STASH_KEY changed?")?;
+        .map_err(|_| "can't decrypt a stored secret, was SPROUT_KEY changed?")?;
     String::from_utf8(plain).map_err(|_| "stored secret is damaged".into())
 }
 

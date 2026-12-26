@@ -24,7 +24,7 @@ def test_every_address_needs_a_session(app: App) -> None:
     app.connect("visabank", ["3333"])
     calls = len(app.plaid.requests)
     cookie = app.cookie
-    for bad in ["", f"__Host-stash={'0' * 64}", "__Host-stash=", "__Host-stash=zz", f"{cookie}; {cookie}"]:
+    for bad in ["", f"__Host-sprout={'0' * 64}", "__Host-sprout=", "__Host-sprout=zz", f"{cookie}; {cookie}"]:
         app.cookie = bad
         for method, path in ADDRESSES:
             status, text, headers = app.raw(method, path, app.owner(method), "{}" if method == "POST" else None)
@@ -48,7 +48,7 @@ def test_codes_are_checked(app: App) -> None:
     again(app)
     status, text, headers = app.raw("POST", "/api/signin", app.owner("POST"), f'{{"code":"{good}"}}')
     name, *flags = headers["Set-Cookie"].split("; ")
-    assert status == 200 and name.startswith("__Host-stash=")
+    assert status == 200 and name.startswith("__Host-sprout=")
     assert set(flags) == {"Path=/", "HttpOnly", "SameSite=Strict", "Secure"}
     token = name.split("=")[1]
     assert token not in str(app.sql("SELECT * FROM sessions")) and token not in text
@@ -140,20 +140,32 @@ def test_nothing_on_disk_is_readable(app: App) -> None:
         data = file.read_bytes().lower()
         for readable in [b"zanzibar", b"123456", LOGIN.encode(), b"visabank", b"create table"]:
             assert readable not in data, (file.name, readable)
-    assert not (app.folder / "stash-production.db").read_bytes().startswith(b"SQLite format 3")
+    assert not (app.folder / "sprout-production.db").read_bytes().startswith(b"SQLite format 3")
     app.start()
 
 
 def test_plaintext_database_is_refused(tmp_path: Path) -> None:
     """an unencrypted file is never opened, let alone added to."""
     from sqlite3 import connect
-    old = connect(tmp_path / "stash-production.db")
+    old = connect(tmp_path / "sprout-production.db")
     old.execute("CREATE TABLE t (a)")
     old.commit()
     old.close()
-    before = (tmp_path / "stash-production.db").read_bytes()
-    assert "STASH_KEY" in refused_start(tmp_path, {})
-    assert (tmp_path / "stash-production.db").read_bytes() == before
+    before = (tmp_path / "sprout-production.db").read_bytes()
+    assert "SPROUT_KEY" in refused_start(tmp_path, {})
+    assert (tmp_path / "sprout-production.db").read_bytes() == before
+
+
+def test_data_from_the_old_name_still_opens(app: App) -> None:
+    """an install from when this was called stash keeps its key, file and history."""
+    app.connect("checkingbank", ["1111", "2222"])
+    app.stop()
+    for file in app.folder.glob("sprout-production.db*"):
+        file.rename(file.with_name(file.name.replace("sprout", "stash")))
+    app.env["STASH_KEY"] = app.env.pop("SPROUT_KEY")
+    app.start()
+    assert [bank["id"] for bank in app.get("/api/accounts")["banks"]] == ["checkingbank"]
+    assert not (app.folder / "sprout-production.db").exists()
 
 
 def test_plaid_script_is_contained(app: App) -> None:
@@ -180,7 +192,7 @@ def test_plaid_script_is_contained(app: App) -> None:
 def test_demo_is_made_up_and_separate(app: App) -> None:
     """the demo signs in with its fixed code, shows data, and can't touch the real database."""
     app.stop()
-    real = app.folder / "stash-production.db"
+    real = app.folder / "sprout-production.db"
     before = real.read_bytes()
     demo = app.env | {"DEMO": "on", "PUBLIC_URL": "http://localhost:3000"}
     # the real settings aren't needed, and aren't used when they're there
@@ -224,7 +236,7 @@ def test_demo_settings_are_strict(tmp_path: Path) -> None:
     """a typo can't turn the demo on or off, and the real app never runs on plain http."""
     assert "DEMO" in refused_start(tmp_path, {"DEMO": "yes"})
     assert "PUBLIC_URL" in refused_start(tmp_path, {"PUBLIC_URL": "http://localhost:3000"})
-    assert "PUBLIC_URL" in refused_start(tmp_path, {"DEMO": "on", "PUBLIC_URL": "http://stash.example"})
+    assert "PUBLIC_URL" in refused_start(tmp_path, {"DEMO": "on", "PUBLIC_URL": "http://sprout.example"})
     assert list(tmp_path.iterdir()) == []
 
 
@@ -232,4 +244,4 @@ def test_commands_need_good_words(tmp_path: Path) -> None:
     """a mistyped command explains itself instead of starting a second server."""
     env = App.settings(tmp_path)
     done = run([str(BINARY), "enrol", LOGIN], env=env, stdout=PIPE, stderr=STDOUT, text=True, timeout=5)
-    assert done.returncode == 1 and "stash enroll" in done.stdout
+    assert done.returncode == 1 and "sprout enroll" in done.stdout

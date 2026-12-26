@@ -194,6 +194,14 @@ def test_summary_follows_the_facts(app: Any) -> None:
     assert seen["headline"] == "" and len(seen["facts"]) > 1
 
 
+def test_summary_cannot_hide_a_limit(app: Any) -> None:
+    """a limit you went past shows even when the model picks something else."""
+    app.sql("INSERT INTO limits VALUES ('shopping', 1000)")
+    load(app, history(app))
+    seen = until(lambda: (i := app.get("/api/home")["insights"])["headline"] and i)
+    assert (len(seen["facts"]), seen["facts"][0]) == (2, "Shopping: $802.50 over your $10.00 limit.")
+
+
 def test_summary_with_a_figure_is_dropped(app: Any) -> None:
     """the model may not state numbers, so the facts stand alone."""
     app.ollama.replies["headline"] = lambda *_: {"headline": "You spent $9,999 on fun.", "picks": ["nope", "fees", "fees"]}
@@ -245,7 +253,7 @@ def test_old_database_is_upgraded(app: Any) -> None:
 
 def test_refuses_to_leave_the_network(tmp_path: Path) -> None:
     """public addresses and cloud models stop the start."""
-    base = {"PATH": "/usr/bin:/bin", "STASH_KEY": "ab" * 32, "PLAID_CLIENT_ID": "x", "PLAID_SECRET": "x",
+    base = {"PATH": "/usr/bin:/bin", "SPROUT_KEY": "ab" * 32, "PLAID_CLIENT_ID": "x", "PLAID_SECRET": "x",
             "PUBLIC_URL": f"https://{HOST}", "ALLOWED_LOGINS": "a@b.c", "DATA_DIR": str(tmp_path)}
     for change, expected in [({"OLLAMA_URL": "https://ollama.com"}, "your own network"),
                              ({"OLLAMA_URL": "http://nas:11434", "OLLAMA_MODEL": "gpt-oss:120b-cloud"}, "cloud models")]:

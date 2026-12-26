@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>Sprout</title>
   <link rel="icon" href="/icon.svg">
+  <script src="/theme.js"></script>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" type="module"></script>
 </head>
@@ -14,9 +15,12 @@
   <a class="skip" href="#main">Skip to content</a>
   <div class="shell">
     <header hidden>
-      <span class="brand"><img src="/icon.svg" alt="" width="30" height="30">Sprout</span>
+      <a class="brand" href="#home" aria-label="Sprout, go to the dashboard"><img src="/icon.svg" alt="" width="30" height="30">Sprout</a>
       <nav aria-label="Pages">
         <a href="#home" data-icon="dashboard">Dashboard</a>
+        <a href="#look" data-icon="alert">Needs a look<span id="look-count" class="count"></span></a>
+        <a href="#goals" data-icon="piggy">Goals</a>
+        <a href="#worth" data-icon="growth">Net worth</a>
         <a href="#flow" data-icon="flow">Cash flow</a>
         <a href="#budget" data-icon="target">Budget</a>
         <a href="#activity" data-icon="list">Transactions</a>
@@ -25,6 +29,7 @@
       <div class="session">
         <span id="synced" class="quiet"></span>
         <button id="sync" type="button" data-icon="sync"><span>Sync now</span></button>
+        <button id="theme" type="button"></button>
         <button id="signout" type="button" data-icon="signout"><span>Sign out</span></button>
       </div>
     </header>
@@ -39,9 +44,15 @@
       <p id="picker-detail" class="quiet"></p>
       <label for="picker-category">Category</label>
       <select id="picker-category" required></select>
+      <div id="picker-new" class="fields" hidden>
+        <label for="picker-name">Name of the new category</label>
+        <input id="picker-name" type="text" maxlength="40" autocomplete="off">
+        <label for="picker-group">Group it belongs to</label>
+        <select id="picker-group"></select>
+      </div>
       <label class="check"><input id="picker-always" type="checkbox"> <span id="picker-merchant"></span></label>
       <div class="buttons">
-        <button value="cancel" formnovalidate>Cancel</button>
+        <button class="cancel" type="button">Cancel</button>
         <button value="save" class="main">Save category</button>
       </div>
     </form>
@@ -53,9 +64,64 @@
       <label for="limit-amount">Most to spend each month, in dollars</label>
       <input id="limit-amount" type="number" inputmode="decimal" min="0.01" max="1000000" step="0.01" required>
       <div class="buttons">
-        <button id="limit-cancel" type="button">Cancel</button>
+        <button class="cancel" type="button">Cancel</button>
         <button id="limit-remove" type="button">Remove limit</button>
         <button value="save" class="main">Save limit</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="own" aria-labelledby="own-title">
+    <form method="dialog">
+      <h2 id="own-title"></h2>
+      <label for="own-name">Name</label>
+      <input id="own-name" type="text" maxlength="40" autocomplete="off" required>
+      <label for="own-group">Group it belongs to</label>
+      <select id="own-group" required></select>
+      <div class="buttons">
+        <button class="cancel" type="button">Cancel</button>
+        <button value="save" class="main">Save category</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="goal" aria-labelledby="goal-title">
+    <form method="dialog">
+      <h2 id="goal-title"></h2>
+      <label for="goal-name">What it's for</label>
+      <input id="goal-name" type="text" maxlength="40" autocomplete="off" required>
+      <label for="goal-target">How much to save, in dollars</label>
+      <input id="goal-target" type="number" inputmode="decimal" min="0.01" max="100000000" step="0.01" required>
+      <label for="goal-by">Done by (optional)</label>
+      <input id="goal-by" type="date">
+      <fieldset>
+        <legend>Where the money is</legend>
+        <div id="goal-accounts"></div>
+      </fieldset>
+      <p id="goal-detail" class="quiet" aria-live="polite"></p>
+      <div class="buttons">
+        <button class="cancel" type="button">Cancel</button>
+        <button id="goal-remove" type="button">Remove goal</button>
+        <button value="save" class="main">Save goal</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="loan" aria-labelledby="loan-title">
+    <form method="dialog">
+      <h2 id="loan-title"></h2>
+      <label for="loan-name">Name</label>
+      <input id="loan-name" type="text" maxlength="40" autocomplete="off" required>
+      <label for="loan-balance">What you owe, in dollars</label>
+      <input id="loan-balance" type="number" inputmode="decimal" min="0" max="10000000" step="0.01" required>
+      <label for="loan-day">On this day</label>
+      <input id="loan-day" type="date" required>
+      <label for="loan-rate">Interest a year, in percent (optional)</label>
+      <input id="loan-rate" type="number" inputmode="decimal" min="0" max="100" step="0.001">
+      <label for="loan-pays">Payments that go to it</label>
+      <select id="loan-pays"></select>
+      <p id="loan-detail" class="quiet"></p>
+      <div class="buttons">
+        <button class="cancel" type="button">Cancel</button>
+        <button id="loan-remove" type="button">Remove loan</button>
+        <button value="save" class="main">Save loan</button>
       </div>
     </form>
   </dialog>

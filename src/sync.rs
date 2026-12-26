@@ -6,6 +6,7 @@ use crate::store::{meta, save_sync, set_meta};
 use crate::date::{local_now, unix_now};
 use std::time::{Duration, Instant};
 use crate::config::Config;
+use crate::loans::refresh;
 use crate::crypto::open;
 use crate::sqlite::Db;
 use crate::demo;
@@ -80,7 +81,7 @@ impl App {
         };
         let items = self.db().rows(
             "SELECT id, name, token, cursor FROM items
-                WHERE status <> 'disconnected' AND (?1 IS NULL OR id = ?1) ORDER BY created_at",
+                WHERE status NOT IN ('disconnected', 'manual') AND (?1 IS NULL OR id = ?1) ORDER BY created_at",
             &[only.into()],
         )?;
         let mut outcome = Outcome::default();
@@ -109,6 +110,8 @@ impl App {
                 }
             }
         }
+        // after the banks, so new payments count. it also adds the day's interest
+        refresh(&self.db(), local_now().0)?;
         Ok(Some(outcome))
     }
 

@@ -22,6 +22,7 @@ keeps a local copy of transactions and balances up to date with plaid, nightly a
 - in demo mode `call` refuses everything, see `demo-mode.md`
 - calls go through the `curl` binary with secrets on stdin, never in arguments
 - amounts are whole cents parsed from text, never floats
+- the `manual` item holds loans entered by hand. it has no token, so syncing and the bank list skip it
 - the plaid trial allows 10 connections ever, so repair a bank instead of re-adding it
 
 _Updated: 2026-12-26_

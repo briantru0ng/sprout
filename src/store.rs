@@ -1,6 +1,6 @@
 //! the database: its tables, and everything written during a sync.
 
-use crate::categories::{INCOME, MOVE, UNCATEGORIZED, from_plaid};
+use crate::categories::{INCOME, LOANS, MOVE, UNCATEGORIZED, from_plaid};
 use crate::transfers::{Half, find};
 use std::collections::HashSet;
 use crate::date::{Day, parse};
@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS items (
     -- encrypted, empty once disconnected
     token TEXT NOT NULL,
     cursor TEXT NOT NULL DEFAULT '',
-    -- ok, needs_login, error or disconnected
+    -- ok, needs_login, error or disconnected. manual for the one that holds loans entered by hand
     status TEXT NOT NULL DEFAULT 'ok',
     error TEXT NOT NULL DEFAULT '',
     -- 1 once plaid has finished loading the old transactions
@@ -74,6 +74,43 @@ CREATE TABLE IF NOT EXISTS limits (
     category TEXT PRIMARY KEY,
     amount INTEGER NOT NULL
 );
+-- categories you added. the number is never reused, so an old one can't come back as another
+CREATE TABLE IF NOT EXISTS own_categories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- the group it belongs to
+    parent TEXT NOT NULL,
+    name TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS goals (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    target INTEGER NOT NULL,
+    -- the day to be done by, if there is one
+    by_day INTEGER
+);
+-- what each goal has in an account: a set amount in cents, or null for all that's left
+CREATE TABLE IF NOT EXISTS goal_parts (
+    goal_id INTEGER NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    amount INTEGER,
+    PRIMARY KEY (goal_id, account_id)
+);
+-- only one goal can have what's left, or the same dollar would count twice
+CREATE UNIQUE INDEX IF NOT EXISTS goal_parts_rest ON goal_parts(account_id) WHERE amount IS NULL;
+-- a loan entered by hand. its account holds the name and today's balance
+CREATE TABLE IF NOT EXISTS loans (
+    account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    -- cents owed on the day you entered it
+    balance INTEGER NOT NULL,
+    as_of INTEGER NOT NULL,
+    -- thousandths of a percent a year
+    rate INTEGER NOT NULL,
+    -- the account that pays it, and the merchant key of those payments
+    pays_from TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+    payee TEXT
+);
+-- a payment can lower only one loan
+CREATE UNIQUE INDEX IF NOT EXISTS loans_payee ON loans(pays_from, payee);
 CREATE TABLE IF NOT EXISTS balances (
     account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     day INTEGER NOT NULL,
@@ -125,6 +162,8 @@ fn ledger_view() -> String {
             AND (t.auto_category = '{UNCATEGORIZED}' OR t.confidence IN ('LOW', 'UNKNOWN'))
             AND (t.amount > 0 OR a.type = 'credit') THEN g.category END"
     );
+    // many banks call a loan payment a transfer. once you say what it is, it counts as spending
+    let loan = format!("CASE WHEN l.account_id IS NOT NULL THEN '{LOANS}' END");
     format!(
         "DROP VIEW IF EXISTS ledger;
         CREATE VIEW ledger AS
@@ -141,8 +180,10 @@ fn ledger_view() -> String {
         FROM (
             SELECT t.id, t.account_id, t.amount, t.currency, t.day, t.posted, t.pending,
                 t.merchant, t.merchant_key, t.plaid_category, t.user_category,
-                COALESCE(t.user_category, r.category, {guess}, t.auto_category) AS category,
-                t.user_category IS NULL AND r.category IS NULL AND {guess} IS NOT NULL AS guessed,
+                COALESCE(t.user_category, r.category, {loan}, {guess}, t.auto_category) AS category,
+                t.user_category IS NULL AND r.category IS NULL AND {loan} IS NULL
+                    AND {guess} IS NOT NULL AS guessed,
+                l.account_id AS loan,
                 t.user_category IS NOT NULL OR r.category IS NOT NULL AS decided,
                 a.name AS account, a.mask, a.type AS account_type,
                 EXISTS (SELECT 1 FROM transfers x WHERE x.status = 'matched'
@@ -151,6 +192,7 @@ fn ledger_view() -> String {
             JOIN accounts a ON a.id = t.account_id
             LEFT JOIN rules r ON r.merchant_key = t.merchant_key
             LEFT JOIN guesses g ON g.merchant_key = t.merchant_key
+            LEFT JOIN loans l ON l.pays_from = t.account_id AND l.payee = t.merchant_key
         );"
     )
 }
@@ -165,6 +207,16 @@ pub fn open(path: &str, key: &Key) -> Result<Db, String> {
         "SELECT 1 FROM pragma_table_info('transactions') WHERE name = 'confidence'";
     if db.rows(has_confidence, &[])?.is_empty() {
         db.exec("ALTER TABLE transactions ADD COLUMN confidence TEXT NOT NULL DEFAULT ''")?;
+    }
+    // goals used to take whole accounts, which is the same as having all that's left
+    let whole = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'goal_accounts'";
+    if !db.rows(whole, &[])?.is_empty() {
+        db.atomic(|| {
+            db.exec(
+                "INSERT OR IGNORE INTO goal_parts SELECT goal_id, account_id, NULL FROM goal_accounts;
+                DROP TABLE goal_accounts;",
+            )
+        })?;
     }
     // in one step, because `sprout enroll` opens the database while the app is using it
     db.atomic(|| db.exec(&ledger_view()))?;
@@ -324,7 +376,7 @@ pub fn match_transfers(db: &Db) -> Result<(), String> {
     let halves: Vec<Half> = db
         .rows(
             "SELECT id, account_id, posted, amount, category = ? FROM ledger
-                WHERE NOT matched AND NOT pending AND currency = 'USD' AND amount <> 0
+                WHERE NOT matched AND loan IS NULL AND NOT pending AND currency = 'USD' AND amount <> 0
                 AND account_type IN ('depository', 'credit')
                 -- if you filed it as spending yourself, that settles it
                 AND (user_category IS NULL OR user_category = ?)",

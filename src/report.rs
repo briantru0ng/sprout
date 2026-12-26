@@ -1,11 +1,12 @@
 //! read-only questions the pages ask of the ledger.
 
-use crate::categories::{GROUPS, UNCATEGORIZED, is_doubtful_move, label};
+use crate::categories::{GROUPS, UNCATEGORIZED, doubtful_move};
 use crate::date::{Day, format, month_start, parse, to_ymd};
 use crate::sqlite::{Db, Row, Val};
 use crate::transfers::MAX_GAP;
 use crate::json::{Json, obj};
 use crate::http::Request;
+use crate::own::Names;
 use crate::ai::{Search, insights, month_so_far};
 
 /// older oddities stay out of the review list, or the first import would flood it
@@ -54,6 +55,7 @@ fn by_group(db: &Db, from: Day, to: Day) -> Result<Json, String> {
     let sql = "SELECT category, SUM(amount), COUNT(*) FROM ledger
         WHERE kind = 'spend' AND day >= ? AND day < ? GROUP BY category ORDER BY 2 DESC";
     let rows = db.rows(sql, &[from.into(), to.into()])?;
+    let names = Names::load(db)?;
     let mut groups: Vec<(i64, Json)> = Vec::new();
     let named = GROUPS.iter().map(|g| (g.slug, g.name));
     for (slug, name) in named.chain([(UNCATEGORIZED, "Uncategorized")]) {
@@ -68,7 +70,7 @@ fn by_group(db: &Db, from: Day, to: Day) -> Result<Json, String> {
         let subs = inside.iter().map(|row| {
             let slug = row.text(0);
             obj([
-                ("name", label(&slug).into()),
+                ("name", names.label(&slug).into()),
                 ("slug", slug.into()),
                 ("total", row.int(1).into()),
             ])
@@ -190,7 +192,8 @@ fn net_worth_on(db: &Db, day: Day) -> Result<Option<i64>, String> {
 
 /// the connections and their health.
 pub fn banks(db: &Db) -> Result<Json, String> {
-    let sql = "SELECT id, name, status, error, synced_at, complete FROM items ORDER BY created_at";
+    let sql = "SELECT id, name, status, error, synced_at, complete FROM items
+        WHERE status <> 'manual' ORDER BY created_at";
     let banks = db.rows(sql, &[])?.into_iter().map(|row| {
         obj([
             ("id", row.text(0).into()),
@@ -207,7 +210,8 @@ pub fn banks(db: &Db) -> Result<Json, String> {
 /// things only a person can decide.
 fn review(db: &Db, today: Day) -> Result<Json, String> {
     let mut list = Vec::new();
-    let suggested = "SELECT o.id, i.id, o.account, i.account, o.amount, o.day, o.merchant
+    let suggested = "SELECT o.id, i.id, o.account, i.account, o.amount, o.day, o.merchant,
+            o.mask, i.mask, i.day
         FROM transfers x JOIN ledger o ON o.id = x.out_id JOIN ledger i ON i.id = x.in_id
         WHERE x.status = 'suggested' AND o.posted >= ? ORDER BY o.day DESC";
     for row in db.rows(suggested, &[(today - REVIEW_DAYS).into()])? {
@@ -220,9 +224,14 @@ fn review(db: &Db, today: Day) -> Result<Json, String> {
             ("amount", row.int(4).into()),
             ("date", format(row.int(5)).into()),
             ("merchant", row.text(6).into()),
+            ("from_mask", row.text(7).into()),
+            ("to_mask", row.text(8).into()),
+            ("arrived", format(row.int(9)).into()),
         ]));
     }
-    let undecided = "SELECT id, merchant, account, amount, day, posted, category, plaid_category
+    let undecided = "SELECT id, merchant, account, amount, day, posted, category, plaid_category,
+            mask, kind, (SELECT i.name FROM items i JOIN accounts a ON a.item_id = i.id
+                WHERE a.id = l.account_id)
         FROM ledger l WHERE NOT decided AND NOT matched AND NOT pending AND posted >= ?
             AND account_type IN ('depository', 'credit') AND category IN ('move', 'uncategorized')
             AND NOT EXISTS (SELECT 1 FROM transfers x WHERE x.status = 'suggested'
@@ -232,7 +241,8 @@ fn review(db: &Db, today: Day) -> Result<Json, String> {
         let is_move = row.text(6) == "move";
         // give the other half a few days to show up before asking
         let waiting = today - row.int(5) <= MAX_GAP;
-        if is_move && (waiting || !is_doubtful_move(&row.text(7))) {
+        let bank_says = doubtful_move(&row.text(7));
+        if is_move && (waiting || bank_says.is_none()) {
             continue;
         }
         list.push(obj([
@@ -250,6 +260,10 @@ fn review(db: &Db, today: Day) -> Result<Json, String> {
             ("account", row.text(2).into()),
             ("amount", row.int(3).into()),
             ("date", format(row.int(4)).into()),
+            ("bank_says", bank_says.into()),
+            ("mask", row.text(8).into()),
+            ("kind", row.text(9).into()),
+            ("bank", row.text(10).into()),
         ]));
     }
     Ok(list.into())
@@ -260,6 +274,7 @@ fn guesses(db: &Db, today: Day) -> Result<Json, String> {
     let sql = "SELECT id, merchant, account, amount, MAX(day), category, COUNT(*)
         FROM ledger WHERE guessed AND kind = 'spend' AND posted >= ?
         GROUP BY merchant_key ORDER BY MAX(day) DESC LIMIT 12";
+    let names = Names::load(db)?;
     let list = db
         .rows(sql, &[(today - REVIEW_DAYS).into()])?
         .into_iter()
@@ -271,7 +286,7 @@ fn guesses(db: &Db, today: Day) -> Result<Json, String> {
                 ("account", row.text(2).into()),
                 ("amount", row.int(3).into()),
                 ("date", format(row.int(4)).into()),
-                ("label", label(&category).into()),
+                ("label", names.label(&category).into()),
                 ("category", category.into()),
                 ("count", row.int(6).into()),
             ])
@@ -280,7 +295,7 @@ fn guesses(db: &Db, today: Day) -> Result<Json, String> {
 }
 
 /// runs a search that came from a question, and shows how it was understood.
-pub fn answer(db: &Db, search: &Search) -> Result<Json, String> {
+pub fn answer(db: &Db, search: &Search, own: &Names) -> Result<Json, String> {
     let mut filter = "WHERE kind = ? AND day >= ? AND day <= ?".to_string();
     let mut values: Vec<Val> = vec![
         search.kind.into(),
@@ -312,10 +327,14 @@ pub fn answer(db: &Db, search: &Search) -> Result<Json, String> {
         }
     }
     let sql = format!("{LINE} {filter} ORDER BY ABS(amount) DESC, day DESC LIMIT 10");
-    let lines: Vec<Json> = db.rows(&sql, &values)?.iter().map(line).collect();
+    let lines: Vec<Json> = db
+        .rows(&sql, &values)?
+        .iter()
+        .map(|row| line(row, own))
+        .collect();
     let names = search.categories.iter().map(|slug| {
         let group = GROUPS.iter().find(|group| group.slug == slug);
-        Json::from(group.map_or_else(|| label(slug), |group| group.name))
+        Json::from(group.map_or_else(|| own.label(slug), |group| group.name.to_string()))
     });
     let months = months
         .into_iter()
@@ -343,7 +362,7 @@ fn contains(text: &str) -> String {
 }
 
 /// one line of activity as json.
-fn line(row: &Row) -> Json {
+fn line(row: &Row, names: &Names) -> Json {
     let category = row.text(6);
     obj([
         ("id", row.text(0).into()),
@@ -352,7 +371,7 @@ fn line(row: &Row) -> Json {
         ("account", row.text(3).into()),
         ("amount", row.int(4).into()),
         ("pending", (row.int(5) == 1).into()),
-        ("label", label(&category).into()),
+        ("label", names.label(&category).into()),
         ("category", category.into()),
         ("kind", row.text(7).into()),
         ("other_account", row.opt_text(8).into()),
@@ -399,18 +418,20 @@ pub fn activity(db: &Db, request: &Request, today: Day) -> Result<Json, String> 
     let mut rows = db.rows(&sql, &values)?;
     let more = rows.len() as i64 > PAGE;
     rows.truncate(PAGE as usize);
+    let names = Names::load(db)?;
+    let lines = rows.iter().map(|row| line(row, &names));
     Ok(obj([
         ("month", month_name(from).into()),
         ("spent", spent.into()),
         ("more", more.into()),
-        ("lines", rows.iter().map(line).collect::<Vec<Json>>().into()),
+        ("lines", lines.collect::<Vec<Json>>().into()),
     ]))
 }
 
 /// accounts under their banks.
 pub fn accounts(db: &Db) -> Result<Json, String> {
     let sql = "SELECT id, item_id, name, mask, type, subtype, balance, currency
-        FROM accounts ORDER BY type, name";
+        FROM accounts WHERE id NOT IN (SELECT account_id FROM loans) ORDER BY type, name";
     let accounts = db.rows(sql, &[])?.into_iter().map(|row| {
         obj([
             ("id", row.text(0).into()),
@@ -429,20 +450,33 @@ pub fn accounts(db: &Db) -> Result<Json, String> {
     ]))
 }
 
-/// the groups and subcategories to choose from.
-pub fn categories() -> Json {
+/// the groups and subcategories to choose from. `own` is set on the ones you added.
+pub fn categories(db: &Db) -> Result<Json, String> {
+    let names = Names::load(db)?;
     let groups = GROUPS.iter().map(|group| {
         let subs = group.subs.iter().map(|(sub, name)| {
             let slug = format!("{}.{sub}", group.slug);
-            obj([("slug", slug.into()), ("name", (*name).into())])
+            obj([
+                ("slug", slug.into()),
+                ("name", (*name).into()),
+                ("own", Json::Null),
+            ])
+        });
+        let added = names.all().iter().filter(|own| own.group == group.slug);
+        let added = added.map(|own| {
+            obj([
+                ("slug", own.slug.as_str().into()),
+                ("name", own.name.as_str().into()),
+                ("own", own.id.into()),
+            ])
         });
         obj([
             ("slug", group.slug.into()),
             ("name", group.name.into()),
-            ("subs", subs.collect::<Vec<Json>>().into()),
+            ("subs", subs.chain(added).collect::<Vec<Json>>().into()),
         ])
     });
-    groups.collect::<Vec<Json>>().into()
+    Ok(groups.collect::<Vec<Json>>().into())
 }
 
 /// quotes a csv field. a leading = + - @ would run as a formula in a spreadsheet,
@@ -460,6 +494,7 @@ fn csv_field(text: &str) -> String {
 pub fn csv(db: &Db) -> Result<String, String> {
     let mut out =
         String::from("date,merchant,account,amount,currency,category,counts_as,moved_with\n");
+    let names = Names::load(db)?;
     for row in db.rows(&format!("{LINE} ORDER BY day DESC, id"), &[])? {
         let amount = row.int(4);
         let sign = if amount < 0 { "-" } else { "" };
@@ -469,7 +504,7 @@ pub fn csv(db: &Db) -> Result<String, String> {
             csv_field(&row.text(3)),
             format!("{sign}{}.{:02}", amount.abs() / 100, amount.abs() % 100),
             csv_field(&row.text(9)),
-            csv_field(&row.text(6)),
+            csv_field(&names.exported(&row.text(6))),
             row.text(7),
             csv_field(&row.text(8)),
         ];

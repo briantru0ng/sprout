@@ -8,10 +8,11 @@ from json import loads
 from pytest import mark
 
 ADDRESSES = [
-    ("GET", "/api/home"), ("GET", "/api/activity"), ("GET", "/api/accounts"), ("GET", "/api/ai"), ("GET", "/api/categories"),
+    ("GET", "/api/home"), ("GET", "/api/activity"), ("GET", "/api/accounts"), ("GET", "/api/ai"), ("GET", "/api/categories"), ("GET", "/api/goals"),
     ("GET", "/api/export.csv"), ("GET", "/api/link/pending"), ("GET", "/api/anything"), ("POST", "/api/sync"),
     ("POST", "/api/category"), ("POST", "/api/transfer"), ("POST", "/api/guesses"), ("POST", "/api/ask"),
-    ("POST", "/api/link/token"), ("POST", "/api/link/finish"), ("POST", "/api/disconnect"), ("POST", "/api/signout")]
+    ("POST", "/api/link/token"), ("POST", "/api/link/finish"), ("POST", "/api/disconnect"), ("POST", "/api/signout"),
+    ("POST", "/api/category/save"), ("POST", "/api/category/remove"), ("POST", "/api/goal"), ("POST", "/api/goal/remove")]
 
 
 def again(app: App) -> None:
@@ -207,7 +208,7 @@ def test_demo_is_made_up_and_separate(app: App) -> None:
     app.sign_in("000000")
     assert "made-up" in app.raw("GET", "/", app.owner())[1]
     home = app.get("/api/home")
-    assert sorted(bank["status"] for bank in home["banks"]) == ["needs_login", "ok"]
+    assert sorted(bank["status"] for bank in home["banks"]) == ["needs_login", "ok", "ok"]
     assert home["spent"] > 0 and home["net_worth"] > 0 and home["net_worth_before"]
     assert {item["type"] for item in home["review"]} >= {"transfer"}
     [matched] = app.sql("SELECT COUNT(*) FROM transfers WHERE status = 'matched'")

@@ -1,11 +1,16 @@
 //! the spending groups, and how plaid's categories map onto them.
 
+/// where the payments of a loan entered by hand go
+pub const LOANS: &str = "bills.loans";
 /// money moved between your own accounts. never counted as spending.
 pub const MOVE: &str = "move";
 /// money earned.
 pub const INCOME: &str = "income";
 /// plaid had no idea either.
 pub const UNCATEGORIZED: &str = "uncategorized";
+
+/// the group for whatever fits nowhere else.
+pub const OTHER: &str = "other";
 
 /// a top-level spending group with its (slug, name) subcategories.
 pub struct Group {
@@ -90,6 +95,12 @@ pub const GROUPS: &[Group] = &[
             ("taxes", "Taxes"),
         ],
     },
+    // a home for categories you add that fit nowhere else
+    Group {
+        slug: OTHER,
+        name: "Other",
+        subs: &[("general", "Everything else")],
+    },
 ];
 
 /// true for a slug the app knows, so nothing else can be stored.
@@ -156,7 +167,7 @@ pub fn from_plaid(detailed: &str) -> &'static str {
                 ("INCOME_", INCOME),
                 ("TRANSFER_", MOVE),
                 ("LOAN_DISBURSEMENTS_", MOVE),
-                ("LOAN_PAYMENTS_", "bills.loans"),
+                ("LOAN_PAYMENTS_", LOANS),
                 ("BANK_FEES_", "bills.fees"),
                 ("ENTERTAINMENT_", "fun.out"),
                 ("FOOD_AND_DRINK_", "food.out"),
@@ -178,21 +189,22 @@ pub fn from_plaid(detailed: &str) -> &'static str {
     }
 }
 
-/// true when an unmatched move could really be spending or income, so a person should
-/// decide. savings, investment and crypto transfers go to accounts plaid can't list.
-pub fn is_doubtful_move(detailed: &str) -> bool {
-    matches!(
-        detailed,
-        "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT"
-            | "TRANSFER_OUT_ACCOUNT_TRANSFER"
-            | "TRANSFER_OUT_TRANSFER_OUT_FROM_APPS"
-            | "TRANSFER_OUT_WIRE"
-            | "TRANSFER_OUT_OTHER_TRANSFER_OUT"
-            | "TRANSFER_IN_TRANSFER_IN_FROM_APPS"
-            | "TRANSFER_IN_DEPOSIT"
-            | "TRANSFER_IN_WIRE"
-            | "TRANSFER_IN_OTHER_TRANSFER_IN"
-    )
+/// what a bank calls an unmatched move that could really be spending or income, so a person
+/// should decide. nothing for savings, investment and crypto transfers, because those go to
+/// accounts plaid can't list.
+pub fn doubtful_move(detailed: &str) -> Option<&'static str> {
+    Some(match detailed {
+        "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT" => "a card payment",
+        "TRANSFER_OUT_ACCOUNT_TRANSFER" => "a transfer to another account",
+        "TRANSFER_OUT_TRANSFER_OUT_FROM_APPS" | "TRANSFER_IN_TRANSFER_IN_FROM_APPS" => {
+            "a transfer through a payment app"
+        }
+        "TRANSFER_OUT_WIRE" | "TRANSFER_IN_WIRE" => "a wire transfer",
+        "TRANSFER_OUT_OTHER_TRANSFER_OUT" => "a transfer out",
+        "TRANSFER_IN_DEPOSIT" => "a deposit",
+        "TRANSFER_IN_OTHER_TRANSFER_IN" => "a transfer in",
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

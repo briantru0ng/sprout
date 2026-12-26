@@ -21,6 +21,8 @@ turn questions into searches.
 ## Constraints & decisions
 - the model never supplies a number. a headline with any digit in it is dropped
 - it can't choose transfer or income, so a guess never changes a total
+- it can use categories you added, but never `other.general`, or it would file what it doesn't know
+  there instead of saying so
 - merchant names are untrusted text: answers are limited to known categories and ids
 - addresses off the home network and ollama cloud models are refused at startup
 - the database is never locked while the model is thinking

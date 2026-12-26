@@ -5,16 +5,23 @@ use crate::date::{Day, format, local_now, month_start, parse, to_ymd, unix_now};
 use crate::plaid::{Changes, PlaidError};
 use crate::json::{Json, obj};
 use crate::plan::set_limit;
+use crate::goals::{self, Goal, Part};
+use crate::loans::{self, Loan};
 use crate::crypto::seal;
+use crate::sqlite::Db;
 use crate::sync::App;
 
 /// the everyday bank, with a checking account and a card
 const MAIN: &str = "demo-main";
 /// a bank that wants a new sign-in, so that state can be seen too
 const STALE: &str = "demo-stale";
+/// a bank with only investments. it has balances and no purchases
+const INVEST: &str = "demo-invest";
 /// how long ago the second bank stopped answering
 const STALE_DAYS: Day = 8;
 const MONTHS: i64 = 6;
+/// who the student loan is paid to. no bank reports that loan, so it's entered by hand
+const LENDER: &str = "Lakeside Student Loans";
 
 /// (account, bank, name, last digits, type, subtype, cents)
 type Account = (
@@ -26,7 +33,7 @@ type Account = (
     &'static str,
     i64,
 );
-const ACCOUNTS: [Account; 3] = [
+const ACCOUNTS: [Account; 7] = [
     (
         "demo-checking",
         MAIN,
@@ -53,6 +60,42 @@ const ACCOUNTS: [Account; 3] = [
         "depository",
         "savings",
         930_000,
+    ),
+    (
+        "demo-brokerage",
+        INVEST,
+        "Index Funds",
+        "2205",
+        "investment",
+        "brokerage",
+        1_864_310,
+    ),
+    (
+        "demo-roth",
+        INVEST,
+        "Roth IRA",
+        "6147",
+        "investment",
+        "roth",
+        2_317_925,
+    ),
+    (
+        "demo-work",
+        INVEST,
+        "Work Plan 457(b)",
+        "3380",
+        "investment",
+        "brokerage",
+        1_542_080,
+    ),
+    (
+        "demo-hsa",
+        INVEST,
+        "HSA",
+        "5912",
+        "investment",
+        "hsa",
+        218_640,
     ),
 ];
 
@@ -177,6 +220,7 @@ fn main_day(day: Day, today: Day) -> Vec<Json> {
             "Granite Gym",
             "PERSONAL_CARE_GYMS_AND_FITNESS_CENTERS",
         ),
+        22 => add(bank, 24_000, LENDER, "LOAN_PAYMENTS_STUDENT_LOAN_PAYMENT"),
         // the two sides of a card payment land a day apart
         18 | 19 => {
             let payment = 88_000 + scramble(month_start(day, 0), 2) % 15_000;
@@ -267,17 +311,30 @@ fn stale_day(day: Day) -> Vec<Json> {
 
 /// a few things that need a decision, placed close enough to today to be seen.
 fn oddities(item: &str, today: Day) -> Vec<Json> {
+    if item == INVEST {
+        return Vec::new();
+    }
     if item == STALE {
         // only one side looks like a transfer, so the app has to ask
-        let id = "demo-odd-in";
-        return vec![entry(
-            id,
-            "demo-savings",
-            today - 10,
-            -12_500,
-            "Mobile Deposit",
-            "OTHER_OTHER",
-        )];
+        let deposit =
+            |id, day, cents, name, kind| entry(id, "demo-savings", day, cents, name, kind);
+        return vec![
+            deposit(
+                "demo-odd-in",
+                today - 10,
+                -12_500,
+                "Mobile Deposit",
+                "OTHER_OTHER",
+            ),
+            // interest that the bank files as a plain deposit
+            deposit(
+                "demo-odd-interest",
+                today - 26,
+                -3_404,
+                "Deposit Bonus Interest Paid",
+                "TRANSFER_IN_DEPOSIT",
+            ),
+        ];
     }
     let clothes = "GENERAL_MERCHANDISE_CLOTHING_AND_ACCESSORIES";
     vec![
@@ -337,7 +394,7 @@ pub fn fetch(item: &str, cursor: &str, today: Day) -> Result<(Changes, Vec<Json>
     for day in last.unwrap_or(month_start(today, -MONTHS))..=today {
         if item == MAIN {
             changes.upserts.extend(main_day(day, today));
-        } else if day <= today - STALE_DAYS {
+        } else if item == STALE && day <= today - STALE_DAYS {
             changes.upserts.extend(stale_day(day));
         }
     }
@@ -355,6 +412,27 @@ pub fn fetch(item: &str, cursor: &str, today: Day) -> Result<(Changes, Vec<Json>
     Ok((changes, accounts.collect()))
 }
 
+/// balances are normally recorded night by night, so this gives the past some too.
+fn record_past(db: &Db, today: Day) -> Result<(), String> {
+    db.atomic(|| {
+        for (id, _, _, _, kind, _, mut cents) in ACCOUNTS {
+            for day in (month_start(today, -MONTHS)..today).rev() {
+                // investments share one market, which moves up to 1% a day and mostly up
+                cents -= match kind {
+                    "investment" => cents * (scramble(day, 20) % 201 - 92) / 10_000,
+                    "credit" => -70,
+                    _ => 550,
+                };
+                db.run(
+                    "INSERT INTO balances VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                    &[id.into(), day.into(), cents.into()],
+                )?;
+            }
+        }
+        Ok(())
+    })
+}
+
 /// fills an empty demo database and turns on the fixed sign-in code.
 pub fn prepare(app: &App) -> Result<(), String> {
     let new_login =
@@ -367,6 +445,7 @@ pub fn prepare(app: &App) -> Result<(), String> {
     for (id, name, at) in [
         (MAIN, "First Maple Bank (demo)", now),
         (STALE, "Old Elm Credit Union (demo)", now + 1),
+        (INVEST, "Tall Pine Investing (demo)", now + 2),
     ] {
         let sealed = seal(&app.config.token_key, id, "demo")?;
         app.db().run(
@@ -380,21 +459,36 @@ pub fn prepare(app: &App) -> Result<(), String> {
     for (group, limit) in [("home", 185_000), ("food", 90_000), ("shopping", 5_000)] {
         set_limit(&db, group, Some(limit))?;
     }
-    let today = local_now().0;
-    // balances are normally recorded night by night, so give the past some too
-    for back in 0..MONTHS {
-        for (id, _, _, _, kind, _, cents) in ACCOUNTS {
-            let step = if kind == "credit" { -2_115 } else { 16_480 };
-            db.run(
-                "INSERT INTO balances VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
-                &[
-                    id.into(),
-                    month_start(today, -back).into(),
-                    (cents - step * (back + 1)).into(),
-                ],
-            )?;
-        }
+    record_past(&db, local_now().0)?;
+    // one savings account split three ways, with the last goal growing by itself
+    for (name, target, amount) in [
+        ("New laptop", 180_000, Some(120_000)),
+        ("Summer trip", 300_000, Some(210_000)),
+        ("Emergency fund", 1_500_000, None),
+    ] {
+        let part = Part {
+            goal: 0,
+            account: "demo-savings".to_string(),
+            amount,
+        };
+        let goal = Goal {
+            name,
+            target,
+            by: None,
+            parts: &[part],
+        };
+        goals::save(&db, None, &goal)?;
     }
+    let today = local_now().0;
+    let loan = Loan {
+        id: String::new(),
+        name: "Student loans".to_string(),
+        balance: 1_840_000,
+        as_of: month_start(today, -MONTHS),
+        rate: 5_500,
+        pays: Some(("demo-checking".to_string(), LENDER.to_lowercase())),
+    };
+    loans::save(&db, &loan, today)?;
     let sql = "UPDATE items SET status = 'needs_login', error = 'ITEM_LOGIN_REQUIRED' WHERE id = ?";
     db.run(sql, &[STALE.into()])?;
     Ok(())

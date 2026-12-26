@@ -2,16 +2,21 @@
 
 use crate::session::{Attempt, DEMO_CODE, has_demo_code, is_enrolled, is_signed_in, sign_in, sign_out};
 use crate::plaid::{PlaidError, exchange, link_token, remove};
-use crate::categories::{GROUPS, MOVE, UNCATEGORIZED, is_known};
+use crate::categories::{GROUPS, MOVE};
 use crate::store::{match_transfers, meta, set_meta};
-use crate::date::{local_now, unix_now};
+use crate::loans::{self, Loan, MAX_LOANS};
+use crate::own::{MAX_OWN, Names, is_choice};
+use crate::goals::{self, Goal, MAX_GOALS, Part};
+use crate::date::{local_now, parse, unix_now};
 use crate::http::{Request, Response};
 use crate::crypto::{open, seal};
 use crate::json::{Json, obj};
 use crate::config::Config;
 use crate::ai::understand;
 use crate::trends::trends;
+use crate::worth::worth;
 use crate::plan;
+use crate::own;
 use crate::sync::App;
 use std::sync::Arc;
 use crate::report;
@@ -25,6 +30,21 @@ const MAX_QUESTION: usize = 300;
 
 /// a million dollars a month, in cents. anything above is a typo
 const MAX_LIMIT: i64 = 100_000_000;
+
+/// a hundred million dollars, in cents
+const MAX_TARGET: i64 = 10_000_000_000;
+
+/// ten million dollars, in cents. small enough that decades of interest still fit in a number
+const MAX_OWED: i64 = 1_000_000_000;
+
+/// 100% a year, in thousandths of a percent
+const MAX_RATE: i64 = 100_000;
+
+/// payments older than this aren't in the bank's history, so an older balance would be too high
+const MAX_LOAN_DAYS: i64 = 730;
+
+/// a goal's, loan's or category's name has to fit on a phone
+const MAX_NAME: usize = 40;
 
 /// only /connect may load plaid's sign-in. that page shares our address, so its scripts are
 /// held to the linking requests by the path at the end of LINKING, and `isolated` keeps
@@ -176,6 +196,7 @@ fn route(app: &Arc<App>, request: &Request) -> Response {
         ("GET", "/connect") => page(&app.config, include_str!("../web/connect.html")),
         ("GET", "/app.js") => Response::new(200, SCRIPT, include_str!("../web/app.js")),
         ("GET", "/icons.js") => Response::new(200, SCRIPT, include_str!("../web/icons.js")),
+        ("GET", "/theme.js") => Response::new(200, SCRIPT, include_str!("../web/theme.js")),
         ("GET", "/connect.js") => Response::new(200, SCRIPT, include_str!("../web/connect.js")),
         ("GET", "/style.css") => Response::new(
             200,
@@ -280,9 +301,13 @@ fn read(app: &App, request: &Request) -> Answer {
         "/api/activity" => Ok(report::activity(&app.db(), request, today)?),
         "/api/plan" => Ok(plan::plan(&app.db(), today)?),
         "/api/trends" => Ok(trends(&app.db(), today)?),
+        "/api/worth" => Ok(worth(&app.db(), request, today)?),
         "/api/accounts" => Ok(report::accounts(&app.db())?),
         "/api/ai" => Ok(ai_status(app)),
-        "/api/categories" => Ok(report::categories()),
+        "/api/categories" => Ok(report::categories(&app.db())?),
+        "/api/goals" => Ok(goals::goals(&app.db(), today)?),
+        "/api/loans" => Ok(loans::loans(&app.db(), today)?),
+        "/api/loan/payees" => Ok(loans::payees(&app.db(), today)?),
         "/api/link/pending" => pending_link(app),
         _ => refuse(404, "There's nothing at this address."),
     }
@@ -296,6 +321,12 @@ fn write(app: &Arc<App>, request: &Request) -> Answer {
     match request.path.as_str() {
         "/api/sync" => sync_now(app),
         "/api/category" => set_category(app, &body),
+        "/api/category/save" => save_category(app, &body),
+        "/api/category/remove" => remove_category(app, &body),
+        "/api/goal" => save_goal(app, &body),
+        "/api/goal/remove" => remove_goal(app, &body),
+        "/api/loan" => save_loan(app, &body),
+        "/api/loan/remove" => remove_loan(app, &body),
         "/api/limit" => set_limit(app, &body),
         "/api/transfer" => decide_transfer(app, &body),
         "/api/guesses" => accept_guesses(app, &body),
@@ -329,10 +360,10 @@ fn sync_now(app: &App) -> Answer {
 /// files a transaction, and optionally everything from the same merchant.
 fn set_category(app: &App, body: &Json) -> Answer {
     let (id, category) = (field(body, "id")?, field(body, "category")?);
-    if !is_known(category) || category == UNCATEGORIZED {
+    let db = app.db();
+    if !is_choice(&Names::load(&db)?, category) {
         return refuse(400, "That category doesn't exist.");
     }
-    let db = app.db();
     let rows = db.rows(
         "SELECT merchant_key FROM transactions WHERE id = ?",
         &[id.into()],
@@ -358,6 +389,204 @@ fn set_category(app: &App, body: &Json) -> Answer {
         }
         match_transfers(&db)
     })?;
+    Ok(obj([("ok", true.into())]))
+}
+
+/// a name someone typed, tidied up.
+fn typed_name(body: &Json) -> Result<&str, Refusal> {
+    let name = body.get("name").str().unwrap_or_default().trim();
+    if name.is_empty() || name.chars().count() > MAX_NAME || name.contains(char::is_control) {
+        return refuse(400, "A name needs 1 to 40 characters.");
+    }
+    Ok(name)
+}
+
+/// adds a category, or renames one you added.
+fn save_category(app: &App, body: &Json) -> Answer {
+    let name = typed_name(body)?;
+    let db = app.db();
+    let names = Names::load(&db)?;
+    if let Some(id) = body.get("id").int() {
+        let Some(own) = names.all().iter().find(|own| own.id == id) else {
+            return refuse(404, "That category is gone. Reload the page.");
+        };
+        if names.is_taken(&own.group, name, Some(id)) {
+            return refuse(409, "That group already has a category with this name.");
+        }
+        own::rename(&db, id, name)?;
+        return Ok(obj([("slug", own.slug.as_str().into())]));
+    }
+    let group = field(body, "group")?;
+    if !GROUPS.iter().any(|known| known.slug == group) {
+        return refuse(400, "That group doesn't exist.");
+    }
+    if names.is_taken(group, name, None) {
+        return refuse(409, "That group already has a category with this name.");
+    }
+    if names.all().len() >= MAX_OWN {
+        return refuse(
+            409,
+            "You've added 50 categories, which is the most there can be. Remove one first.",
+        );
+    }
+    Ok(obj([("slug", own::add(&db, group, name)?.into())]))
+}
+
+/// removes a category you added. its purchases go back to how they were sorted before.
+fn remove_category(app: &App, body: &Json) -> Answer {
+    let db = app.db();
+    let names = Names::load(&db)?;
+    let id = body.get("id").int();
+    let Some(own) = names.all().iter().find(|own| Some(own.id) == id) else {
+        return refuse(404, "That category is gone. Reload the page.");
+    };
+    own::remove(&db, own)?;
+    Ok(obj([("ok", true.into())]))
+}
+
+/// adds a savings goal, or changes one.
+fn save_goal(app: &App, body: &Json) -> Answer {
+    let name = typed_name(body)?;
+    let target = match body.get("target").int() {
+        Some(cents) if (1..=MAX_TARGET).contains(&cents) => cents,
+        _ => return refuse(400, "A goal must be between $0.01 and $100,000,000."),
+    };
+    let by = match body.get("by") {
+        Json::Null => None,
+        by => match by.str().and_then(parse) {
+            Some(day) if day > local_now().0 => Some(day),
+            _ => return refuse(400, "Pick a date that's still ahead, or leave it empty."),
+        },
+    };
+    let id = body.get("id").int();
+    let db = app.db();
+    let (choices, parts) = (goals::choices(&db)?, goals::parts(&db)?);
+    let mut wanted: Vec<Part> = Vec::new();
+    for part in body.get("parts").items() {
+        let account = part.get("account").str().unwrap_or_default();
+        let Some(choice) = choices.iter().find(|choice| choice.id == account) else {
+            return refuse(400, "One of those accounts can't count toward a goal.");
+        };
+        if wanted.iter().any(|seen| seen.account == account) {
+            return refuse(400, "An account can be listed only once.");
+        }
+        let free = choice.balance - goals::set_aside(&parts, account, id);
+        let amount = match part.get("amount") {
+            Json::Null => {
+                if goals::rest_of(&parts, account).is_some_and(|goal| Some(goal) != id) {
+                    return refuse(
+                        409,
+                        "Another goal already has what's left in that account. Enter an amount.",
+                    );
+                }
+                None
+            }
+            amount => match amount.int() {
+                Some(cents) if cents >= 0 && cents <= free.max(0) => Some(cents),
+                _ => return refuse(400, "That's more than the account has free."),
+            },
+        };
+        wanted.push(Part {
+            goal: id.unwrap_or_default(),
+            account: account.to_string(),
+            amount,
+        });
+    }
+    if wanted.is_empty() {
+        return refuse(400, "Pick at least one account.");
+    }
+    let count = db.rows("SELECT COUNT(*) FROM goals", &[])?;
+    if id.is_none() && count.first().is_some_and(|row| row.int(0) >= MAX_GOALS) {
+        return refuse(
+            409,
+            "You have 20 goals, which is the most there can be. Remove one first.",
+        );
+    }
+    let goal = Goal {
+        name,
+        target,
+        by,
+        parts: &wanted,
+    };
+    if !goals::save(&db, id, &goal)? {
+        return refuse(404, "That goal is gone. Reload the page.");
+    }
+    Ok(obj([("ok", true.into())]))
+}
+
+/// removes a savings goal.
+fn remove_goal(app: &App, body: &Json) -> Answer {
+    let Some(id) = body.get("id").int() else {
+        return refuse(400, "The request was missing something.");
+    };
+    goals::remove(&app.db(), id)?;
+    Ok(obj([("ok", true.into())]))
+}
+
+/// adds a loan by hand, or changes one.
+fn save_loan(app: &App, body: &Json) -> Answer {
+    let name = typed_name(body)?;
+    let balance = match body.get("balance").int() {
+        Some(cents) if (0..=MAX_OWED).contains(&cents) => cents,
+        _ => return refuse(400, "What's owed must be between $0 and $10,000,000."),
+    };
+    let rate = match body.get("rate") {
+        Json::Null => 0,
+        rate => match rate.int() {
+            Some(rate) if (0..=MAX_RATE).contains(&rate) => rate,
+            _ => return refuse(400, "The interest rate must be between 0% and 100%."),
+        },
+    };
+    let id = body.get("id").str().unwrap_or_default();
+    let today = local_now().0;
+    let db = app.db();
+    let known = loans::all(&db)?;
+    let old = known.iter().find(|loan| loan.id == id);
+    if !id.is_empty() && old.is_none() {
+        return refuse(404, "That loan is gone. Reload the page.");
+    }
+    if id.is_empty() && known.len() >= MAX_LOANS {
+        return refuse(
+            409,
+            "You have 20 loans, which is the most there can be. Remove one first.",
+        );
+    }
+    let as_of = match body.get("as_of").str().and_then(parse) {
+        // a loan left alone for years can still be renamed
+        Some(day) if old.is_some_and(|old| old.as_of == day) => day,
+        Some(day) if (today - MAX_LOAN_DAYS..=today).contains(&day) => day,
+        _ => return refuse(400, "Pick a date in the last two years."),
+    };
+    let pays = match body.get("pays") {
+        Json::Null => None,
+        pays => Some((
+            field(pays, "account")?.to_string(),
+            field(pays, "payee")?.to_string(),
+        )),
+    };
+    if let Some((account, payee)) = &pays {
+        if known.iter().any(|loan| loan.id != id && loan.pays == pays) {
+            return refuse(409, "Those payments already go to another loan.");
+        }
+        if !loans::has_paid(&db, account, payee)? {
+            return refuse(400, "That account has no payments like that.");
+        }
+    }
+    let loan = Loan {
+        id: id.to_string(),
+        name: name.to_string(),
+        balance,
+        as_of,
+        rate,
+        pays,
+    };
+    loans::save(&db, &loan, today)?;
+    Ok(obj([("ok", true.into())]))
+}
+
+/// removes a loan entered by hand.
+fn remove_loan(app: &App, body: &Json) -> Answer {
+    loans::remove(&app.db(), field(body, "id")?)?;
     Ok(obj([("ok", true.into())]))
 }
 
@@ -440,8 +669,9 @@ fn ask(app: &App, body: &Json) -> Answer {
             "Questions need a local model. Set OLLAMA_URL to turn them on.",
         );
     };
-    match understand(ai, question, local_now().0) {
-        Ok(Some(search)) => Ok(report::answer(&app.db(), &search)?),
+    let names = Names::load(&app.db())?;
+    match understand(ai, question, local_now().0, &names) {
+        Ok(Some(search)) => Ok(report::answer(&app.db(), &search, &names)?),
         Ok(None) => refuse(
             400,
             "I couldn't turn that into a search. Try a store or category and a time, like \u{201c}coffee since October\u{201d}.",
@@ -458,7 +688,7 @@ fn ask(app: &App, body: &Json) -> Answer {
 
 /// a connected bank's encrypted token.
 fn stored_token(app: &App, item: &str) -> Result<String, Refusal> {
-    let sql = "SELECT token FROM items WHERE id = ? AND status <> 'disconnected'";
+    let sql = "SELECT token FROM items WHERE id = ? AND status NOT IN ('disconnected', 'manual')";
     let sealed = app
         .db()
         .rows(sql, &[item.into()])?

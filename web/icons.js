@@ -56,6 +56,11 @@ const SHAPES = {
   repeat: "M4 11V9a3 3 0 0 1 3-3h13M17 3l3 3-3 3M20 13v2a3 3 0 0 1-3 3H4M7 21l-3-3 3-3",
   phone: "M7 3h10v18H7zM11 18h2",
   shield: "M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6z",
+  pie: "M12 3a9 9 0 1 0 9 9h-9zM16 3.5A9 9 0 0 1 20.5 8H16z",
+  bars: "M4 6h15M4 12h9M4 18h5",
+  sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5",
+  moon: "M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5",
+  tag: "M4 4h8l8 8-8 8-8-8zM8.5 8.5h.01",
   tool: "M14 7a4 4 0 0 1 5-4l-2 3 1 1 3-2a4 4 0 0 1-5 5L8 19a2 2 0 0 1-3-3z",
 };
 
@@ -69,6 +74,7 @@ const CATEGORIES = {
   fun: "fun", "fun.games": "game", "fun.hobbies": "palette", "fun.out": "ticket", "fun.travel": "plane",
   health: "heart", "health.doctor": "doctor", "health.pharmacy": "pill", "health.fitness": "gym", "health.care": "sparkle",
   bills: "receipt", "bills.subscriptions": "repeat", "bills.phone": "phone", "bills.insurance": "shield", "bills.loans": "bank", "bills.services": "tool", "bills.fees": "bank",
+  other: "tag",
 };
 
 /** draws an icon. it is decoration, so the words beside it carry the meaning. */

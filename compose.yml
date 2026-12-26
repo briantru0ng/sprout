@@ -1,0 +1,22 @@
+# run ./setup.sh first: it writes the .env this file reads.
+services:
+  stash:
+    build: .
+    image: stash:local
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    # localhost only. tailscale serve is the way in, and it's what proves who you are:
+    # anything that can reach this port directly could claim to be you
+    ports: ["127.0.0.1:3000:8080"]
+    volumes: ["data:/data"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 128
+    logging:
+      options: { max-size: 5m, max-file: "3" }
+
+volumes:
+  data:

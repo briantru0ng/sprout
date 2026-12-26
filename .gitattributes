@@ -1,0 +1,2 @@
+# windows line endings would break setup.sh and the docker build
+* text=auto eol=lf

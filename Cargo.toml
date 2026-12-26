@@ -1,0 +1,18 @@
+[package]
+name = "stash"
+version = "0.1.0"
+edition = "2024"
+description = "self-hosted view of your own accounts, fed by plaid"
+publish = false
+
+# no crates on purpose: std plus the system's sqlite, openssl and curl
+[dependencies]
+
+[profile.release]
+lto = true
+strip = true
+overflow-checks = true
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"

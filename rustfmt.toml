@@ -1,0 +1,3 @@
+# imports are ordered by line length, which rustfmt would undo
+reorder_imports = false
+max_width = 100

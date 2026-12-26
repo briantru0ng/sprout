@@ -1,0 +1,561 @@
+//! who may ask, and what each address does.
+
+use crate::session::{Attempt, DEMO_CODE, has_demo_code, is_enrolled, is_signed_in, sign_in, sign_out};
+use crate::plaid::{PlaidError, exchange, link_token, remove};
+use crate::categories::{MOVE, UNCATEGORIZED, is_known};
+use crate::store::{match_transfers, meta, set_meta};
+use crate::date::{local_now, unix_now};
+use crate::http::{Request, Response};
+use crate::crypto::{open, seal};
+use crate::json::{Json, obj};
+use crate::config::Config;
+use crate::ai::understand;
+use crate::sync::App;
+use std::sync::Arc;
+use crate::report;
+use std::thread;
+
+/// plaid's sign-in tokens for a repair last this long, new ones last longer
+const LINK_LIFETIME: i64 = 30 * 60;
+
+/// plenty for a sentence, and too little to stuff the model with
+const MAX_QUESTION: usize = 300;
+
+/// only /connect may load plaid's sign-in. that page shares our address, so its scripts are
+/// held to the linking requests by the path at the end of LINKING, and `isolated` keeps
+/// them from reading any other page. plaid documents these sources, inline ones included.
+const CONNECT: &str = "default-src 'none'; script-src 'self' 'unsafe-inline' https://cdn.plaid.com; \
+    style-src 'self' 'unsafe-inline'; img-src 'self' data: https://cdn.plaid.com; \
+    frame-src https://cdn.plaid.com; base-uri 'none'; form-action 'none'; \
+    frame-ancestors 'none'; connect-src https://production.plaid.com https://sandbox.plaid.com \
+    https://cdn.plaid.com";
+const LINKING: &str = "/api/link/";
+
+/// a refused or failed request: the status and what to tell the person.
+struct Refusal(u16, String);
+
+impl From<String> for Refusal {
+    fn from(message: String) -> Refusal {
+        eprintln!("❌ ERROR: {message}");
+        Refusal(
+            500,
+            "Something went wrong. The server log has the details.".into(),
+        )
+    }
+}
+
+impl From<PlaidError> for Refusal {
+    fn from(error: PlaidError) -> Refusal {
+        eprintln!("❌ ERROR: plaid: {} {}", error.code, error.message);
+        Refusal(
+            502,
+            format!("Plaid said no: {} ({})", error.message, error.code),
+        )
+    }
+}
+
+type Answer = Result<Json, Refusal>;
+
+/// shorthand for a refusal.
+fn refuse<T>(status: u16, message: &str) -> Result<T, Refusal> {
+    Err(Refusal(status, message.to_string()))
+}
+
+/// checks that a request comes from an allowed person using our own page, and says who.
+fn check(config: &Config, request: &Request) -> Result<String, &'static str> {
+    // stops other sites from pointing their own domain at this server
+    if request.header("host").map(str::to_lowercase).as_deref() != Some(&*config.public_host) {
+        return Err("Open Stash at its own address.");
+    }
+    // tailscale serve sets this header itself and removes any copy a visitor sends
+    let login = if config.demo {
+        // nothing real to protect, and it should open without tailscale
+        Some("demo".to_string())
+    } else {
+        request
+            .header("tailscale-user-login")
+            .map(str::to_lowercase)
+    };
+    let Some(login) = login.filter(|login| config.logins.contains(login)) else {
+        return Err("This Tailscale login isn't allowed to use Stash.");
+    };
+    if request.method == "POST" {
+        // browsers always send origin on a post, so another site can't press our buttons
+        let ours = request.header("origin").map(str::to_lowercase);
+        let json = request
+            .header("content-type")
+            .is_some_and(|t| t.starts_with("application/json"));
+        if ours.as_deref() != Some(&*config.public_url) || !json {
+            return Err("This request didn't come from Stash's own page.");
+        }
+    }
+    Ok(login)
+}
+
+/// the session cookie's name. the prefix makes browsers insist on https and on this exact
+/// host. the demo on plain http can't have that.
+fn cookie_name(config: &Config) -> &'static str {
+    if config.public_url.starts_with("https:") {
+        "__Host-stash"
+    } else {
+        "stash-demo"
+    }
+}
+
+/// sets the session cookie, or clears it when there is no token. pages on other sites can't
+/// make the browser send it, and scripts can't read it.
+fn set_cookie(config: &Config, response: &mut Response, token: &str) {
+    let name = cookie_name(config);
+    let secure = if name.starts_with("__") {
+        "; Secure"
+    } else {
+        ""
+    };
+    let age = if token.is_empty() { "; Max-Age=0" } else { "" };
+    let cookie = format!("{name}={token}; Path=/; HttpOnly; SameSite=Strict{secure}{age}");
+    response.headers.push(("Set-Cookie", cookie));
+}
+
+/// answers every request.
+pub fn handle(app: &Arc<App>, request: &Request) -> Response {
+    let mut response = route(app, request);
+    // the demo never loads plaid's script, not even here
+    if request.path == "/connect" && !app.config.demo {
+        let policy = format!("{CONNECT} {}{LINKING}", app.config.public_url);
+        response.headers.push(("Content-Security-Policy", policy));
+    } else {
+        response = response.isolated();
+    }
+    response.headers.extend([
+        ("Cross-Origin-Resource-Policy", "same-origin".to_string()),
+        (
+            "Permissions-Policy",
+            "camera=(), microphone=(), geolocation=()".to_string(),
+        ),
+        ("X-Content-Type-Options", "nosniff".to_string()),
+        ("Referrer-Policy", "same-origin".to_string()),
+        ("Cache-Control", "no-store".to_string()),
+    ]);
+    response
+}
+
+/// adds the demo's banner to a page.
+fn page(config: &Config, html: &str) -> Response {
+    let banner = if config.demo {
+        r#"<p class="banner">Demo: made-up data</p>"#
+    } else {
+        ""
+    };
+    let html = html.replace("<!-- banner -->", banner);
+    Response::new(200, "text/html; charset=utf-8", html)
+}
+
+/// picks the page or data for an address.
+fn route(app: &Arc<App>, request: &Request) -> Response {
+    let (method, path) = (request.method.as_str(), request.path.as_str());
+    // docker's health check comes from inside the container, without a login
+    if (method, path) == ("GET", "/healthz") {
+        return match app.db().rows("SELECT 1", &[]) {
+            Ok(_) => Response::new(200, "text/plain", "ok"),
+            Err(_) => Response::new(500, "text/plain", "database is not answering"),
+        };
+    }
+    let login = match check(&app.config, request) {
+        Ok(login) => login,
+        Err(reason) => return Response::new(403, "text/plain; charset=utf-8", reason),
+    };
+    const SCRIPT: &str = "text/javascript; charset=utf-8";
+    // the pages themselves hold no data, so they load without a session
+    match (method, path) {
+        ("GET", "/") => page(&app.config, include_str!("../web/index.html")),
+        ("GET", "/connect") => page(&app.config, include_str!("../web/connect.html")),
+        ("GET", "/app.js") => Response::new(200, SCRIPT, include_str!("../web/app.js")),
+        ("GET", "/connect.js") => Response::new(200, SCRIPT, include_str!("../web/connect.js")),
+        ("GET", "/style.css") => Response::new(
+            200,
+            "text/css; charset=utf-8",
+            include_str!("../web/style.css"),
+        ),
+        ("GET", "/icon.svg") => {
+            Response::new(200, "image/svg+xml", include_str!("../web/icon.svg"))
+        }
+        ("POST", "/api/signin") => {
+            enter(app, &login, request).unwrap_or_else(|e| to_response(Err(e)))
+        }
+        _ => private(app, &login, request).unwrap_or_else(|e| to_response(Err(e))),
+    }
+}
+
+/// signs in with a code.
+fn enter(app: &App, login: &str, request: &Request) -> Result<Response, Refusal> {
+    let body = Json::parse(&request.body).unwrap_or(Json::Null);
+    let code = body.get("code").str().unwrap_or_default();
+    match sign_in(&app.db(), &app.config, login, code, unix_now())? {
+        Attempt::Welcome(token) => {
+            let mut response = to_response(Ok(obj([("ok", true.into())])));
+            set_cookie(&app.config, &mut response, &token);
+            println!("🔑 SIGN IN: {login}");
+            Ok(response)
+        }
+        Attempt::Wrong => {
+            eprintln!("⚠️ WARNING: wrong code for {login}");
+            refuse(
+                400,
+                "That code didn't work. Wait for the next one and try again.",
+            )
+        }
+        Attempt::Locked(seconds) => {
+            eprintln!("⚠️ WARNING: sign-in for {login} is locked for {seconds} more seconds");
+            let minutes = (seconds + 59) / 60;
+            refuse(
+                429,
+                &format!(
+                    "Too many wrong codes. Try again in {minutes} minute{}, or run stash unlock on the server.",
+                    if minutes == 1 { "" } else { "s" }
+                ),
+            )
+        }
+        Attempt::NotSetUp => refuse(409, "No authenticator is set up for this login yet."),
+    }
+}
+
+/// everything that needs a session. any address added below is covered.
+fn private(app: &Arc<App>, login: &str, request: &Request) -> Result<Response, Refusal> {
+    let token = request.cookie(cookie_name(&app.config)).unwrap_or_default();
+    if !is_signed_in(&app.db(), login, token, unix_now())? {
+        let db = app.db();
+        let mut answer = vec![
+            ("error".to_string(), "Sign in to continue.".into()),
+            ("login".to_string(), login.into()),
+            ("enrolled".to_string(), is_enrolled(&db, login)?.into()),
+        ];
+        if has_demo_code(&db, &app.config)? {
+            answer.push(("code".to_string(), DEMO_CODE.into()));
+        }
+        let body = Json::Obj(answer).to_string();
+        return Ok(Response::new(401, "application/json", body));
+    }
+    Ok(match (request.method.as_str(), request.path.as_str()) {
+        ("POST", "/api/signout") => {
+            sign_out(&app.db(), token)?;
+            let mut response = to_response(Ok(obj([("ok", true.into())])));
+            set_cookie(&app.config, &mut response, "");
+            response
+        }
+        ("GET", "/api/export.csv") => match report::csv(&app.db()) {
+            Ok(text) => {
+                let mut file = Response::new(200, "text/csv; charset=utf-8", text);
+                let name = "attachment; filename=\"stash.csv\"".to_string();
+                file.headers.push(("Content-Disposition", name));
+                file
+            }
+            Err(error) => to_response(Err(error.into())),
+        },
+        ("GET", _) => to_response(read(app, request)),
+        ("POST", _) => to_response(write(app, request)),
+        _ => Response::new(405, "text/plain", "not supported"),
+    })
+}
+
+/// wraps an answer as a json response.
+fn to_response(answer: Answer) -> Response {
+    let (status, body) = match answer {
+        Ok(body) => (200, body),
+        Err(Refusal(status, message)) => (status, obj([("error", message.into())])),
+    };
+    Response::new(status, "application/json", body.to_string())
+}
+
+/// addresses that only read.
+fn read(app: &App, request: &Request) -> Answer {
+    let today = local_now().0;
+    match request.path.as_str() {
+        "/api/home" => Ok(report::home(&app.db(), request, today)?),
+        "/api/activity" => Ok(report::activity(&app.db(), request, today)?),
+        "/api/accounts" => Ok(report::accounts(&app.db())?),
+        "/api/ai" => Ok(ai_status(app)),
+        "/api/categories" => Ok(report::categories()),
+        "/api/link/pending" => pending_link(app),
+        _ => refuse(404, "There's nothing at this address."),
+    }
+}
+
+/// addresses that change something.
+fn write(app: &Arc<App>, request: &Request) -> Answer {
+    let Ok(body) = Json::parse(&request.body) else {
+        return refuse(400, "The request wasn't valid.");
+    };
+    match request.path.as_str() {
+        "/api/sync" => sync_now(app),
+        "/api/category" => set_category(app, &body),
+        "/api/transfer" => decide_transfer(app, &body),
+        "/api/guesses" => accept_guesses(app, &body),
+        "/api/ask" => ask(app, &body),
+        "/api/link/token" => start_link(app, &body),
+        "/api/link/finish" => finish_link(app, &body),
+        "/api/disconnect" => disconnect(app, &body),
+        _ => refuse(404, "There's nothing at this address."),
+    }
+}
+
+/// a required text field.
+fn field<'a>(body: &'a Json, name: &str) -> Result<&'a str, Refusal> {
+    match body.get(name).str() {
+        Some(text) if !text.is_empty() => Ok(text),
+        _ => refuse(400, "The request was missing something."),
+    }
+}
+
+/// syncs every bank right away.
+fn sync_now(app: &App) -> Answer {
+    match app.sync(None)? {
+        None => refuse(409, "A sync is already running. Try again in a minute."),
+        Some(outcome) => Ok(obj([
+            ("updated", (outcome.updated as i64).into()),
+            ("failed", (outcome.failed as i64).into()),
+        ])),
+    }
+}
+
+/// files a transaction, and optionally everything from the same merchant.
+fn set_category(app: &App, body: &Json) -> Answer {
+    let (id, category) = (field(body, "id")?, field(body, "category")?);
+    if !is_known(category) || category == UNCATEGORIZED {
+        return refuse(400, "That category doesn't exist.");
+    }
+    let db = app.db();
+    let rows = db.rows(
+        "SELECT merchant_key FROM transactions WHERE id = ?",
+        &[id.into()],
+    )?;
+    let Some(row) = rows.first() else {
+        return refuse(404, "That transaction is gone. Reload the page.");
+    };
+    db.atomic(|| {
+        let mut own = Some(category);
+        if body.get("always").is_true() {
+            let sql = "INSERT INTO rules VALUES (?, ?)
+                ON CONFLICT(merchant_key) DO UPDATE SET category = excluded.category";
+            db.run(sql, &[row.text(0).into(), category.into()])?;
+            // the rule covers this one too, so later changes to the rule reach it
+            own = None;
+        }
+        let sql = "UPDATE transactions SET user_category = ? WHERE id = ?";
+        db.run(sql, &[own.into(), id.into()])?;
+        if category != MOVE {
+            // calling it spending means it was not a transfer after all
+            let sql = "UPDATE transfers SET status = 'rejected' WHERE out_id = ?1 OR in_id = ?1";
+            db.run(sql, &[id.into()])?;
+        }
+        match_transfers(&db)
+    })?;
+    Ok(obj([("ok", true.into())]))
+}
+
+/// confirms or rejects a suggested transfer.
+fn decide_transfer(app: &App, body: &Json) -> Answer {
+    let (out_id, in_id) = (field(body, "out_id")?, field(body, "in_id")?);
+    let status = if body.get("same").is_true() {
+        "matched"
+    } else {
+        "rejected"
+    };
+    let db = app.db();
+    let changed = db.atomic(|| {
+        let sql = "UPDATE transfers SET status = ?
+            WHERE out_id = ? AND in_id = ? AND status = 'suggested'";
+        let changed = db.run(sql, &[status.into(), out_id.into(), in_id.into()])?;
+        match_transfers(&db)?;
+        Ok(changed)
+    })?;
+    match changed {
+        0 => refuse(409, "That suggestion has changed. Reload the page."),
+        _ => Ok(obj([("ok", true.into())])),
+    }
+}
+
+/// which model is in use and whether it's answering. the model is null when ai is off.
+fn ai_status(app: &App) -> Json {
+    let model = app.config.ai.as_ref().map(|ai| ai.model.as_str());
+    obj([("model", model.into()), ("error", app.ai_error().into())])
+}
+
+/// turns the guesses on screen into lasting rules.
+fn accept_guesses(app: &App, body: &Json) -> Answer {
+    let db = app.db();
+    let kept = db.atomic(|| {
+        let mut kept = 0;
+        for guess in body.get("guesses").items() {
+            let (id, category) = (guess.get("id").str(), guess.get("category").str());
+            // only what the person saw: a guess that changed since is left for them to check
+            kept += db.run(
+                "INSERT INTO rules SELECT merchant_key, category FROM ledger
+                    WHERE id = ? AND category = ? AND guessed ON CONFLICT DO NOTHING",
+                &[
+                    id.unwrap_or_default().into(),
+                    category.unwrap_or_default().into(),
+                ],
+            )?;
+        }
+        Ok(kept)
+    })?;
+    Ok(obj([("kept", (kept as i64).into())]))
+}
+
+/// answers a question. the model only picks the search, and the database does the sums.
+fn ask(app: &App, body: &Json) -> Answer {
+    let question = field(body, "question")?;
+    if question.chars().count() > MAX_QUESTION {
+        return refuse(400, "That question is too long.");
+    }
+    let Some(ai) = &app.config.ai else {
+        return refuse(
+            404,
+            "Questions need a local model. Set OLLAMA_URL to turn them on.",
+        );
+    };
+    match understand(ai, question, local_now().0) {
+        Ok(Some(search)) => Ok(report::answer(&app.db(), &search)?),
+        Ok(None) => refuse(
+            400,
+            "I couldn't turn that into a search. Try a store or category and a time, like \u{201c}coffee since October\u{201d}.",
+        ),
+        Err(error) => {
+            eprintln!("❌ ERROR: ai: {error}");
+            refuse(
+                502,
+                "The local model didn't answer. Check that Ollama is running.",
+            )
+        }
+    }
+}
+
+/// a connected bank's encrypted token.
+fn stored_token(app: &App, item: &str) -> Result<String, Refusal> {
+    let sql = "SELECT token FROM items WHERE id = ? AND status <> 'disconnected'";
+    let sealed = app
+        .db()
+        .rows(sql, &[item.into()])?
+        .first()
+        .map(|row| row.text(0));
+    match sealed {
+        Some(sealed) => Ok(open(&app.config.token_key, item, &sealed)?),
+        None => refuse(404, "That bank isn't connected."),
+    }
+}
+
+/// opens a bank sign-in, for a new bank or to repair one.
+fn start_link(app: &App, body: &Json) -> Answer {
+    if app.config.demo {
+        return refuse(
+            400,
+            "Demo mode can't connect real banks. Set DEMO=off for that.",
+        );
+    }
+    let item = body.get("bank").str().unwrap_or_default();
+    let existing = if item.is_empty() {
+        None
+    } else {
+        Some(stored_token(app, item)?)
+    };
+    let token = link_token(&app.config, existing.as_deref())?;
+    // kept here so the sign-in can resume after the bank sends the browser back
+    let pending = obj([
+        ("token", token.as_str().into()),
+        ("bank", item.into()),
+        ("until", (unix_now() + LINK_LIFETIME).into()),
+    ]);
+    set_meta(&app.db(), "link", &pending.to_string())?;
+    Ok(obj([("token", token.into())]))
+}
+
+/// the sign-in that was started last.
+fn stored_link(app: &App) -> Result<Json, Refusal> {
+    let stored = meta(&app.db(), "link")?.and_then(|text| Json::parse(&text).ok());
+    let Some(link) = stored else {
+        return refuse(404, "No bank sign-in is in progress.");
+    };
+    match link.get("until").int() {
+        Some(until) if until > unix_now() => Ok(link),
+        _ => refuse(404, "That bank sign-in has expired. Start again."),
+    }
+}
+
+/// lets /connect pick up where it left off.
+fn pending_link(app: &App) -> Answer {
+    Ok(obj([("token", stored_link(app)?.get("token").clone())]))
+}
+
+/// stores a newly linked bank, or marks a repaired one healthy, then syncs it.
+fn finish_link(app: &Arc<App>, body: &Json) -> Answer {
+    let link = stored_link(app)?;
+    let repaired = link.get("bank").str().unwrap_or_default();
+    let item = if repaired.is_empty() {
+        add_bank(app, body)?
+    } else {
+        let sql = "UPDATE items SET status = 'ok', error = '' WHERE id = ?";
+        app.db().run(sql, &[repaired.into()])?;
+        repaired.to_string()
+    };
+    app.db().run("DELETE FROM meta WHERE key = 'link'", &[])?;
+    // old transactions can take minutes, so don't hold the page up
+    let app = Arc::clone(app);
+    thread::spawn(move || {
+        if let Err(error) = app.sync(Some(&item)) {
+            eprintln!("❌ ERROR: first sync: {error}");
+        }
+    });
+    Ok(obj([("ok", true.into())]))
+}
+
+/// exchanges the sign-in for a stored, encrypted token.
+fn add_bank(app: &App, body: &Json) -> Result<String, Refusal> {
+    let public_token = field(body, "public_token")?;
+    let institution = body.get("institution_id").str().unwrap_or_default();
+    let name = body.get("name").str().unwrap_or("Bank");
+    let known = "SELECT a.mask FROM accounts a JOIN items i ON i.id = a.item_id
+        WHERE i.institution_id = ? AND i.status <> 'disconnected' AND a.mask <> ''";
+    let masks = app.db().rows(known, &[institution.into()])?;
+    let new_masks = body.get("masks").items();
+    // linking the same accounts twice would count every purchase twice
+    if new_masks
+        .iter()
+        .any(|new| masks.iter().any(|old| new.str() == Some(&old.text(0))))
+    {
+        return refuse(
+            409,
+            "These accounts are already connected. To fix a bank, use Reconnect.",
+        );
+    }
+    let (item, token) = exchange(&app.config, public_token)?;
+    let sealed = seal(&app.config.token_key, &item, &token)?;
+    app.db().run(
+        "INSERT INTO items (id, institution_id, name, token, created_at) VALUES (?, ?, ?, ?, ?)",
+        &[
+            item.as_str().into(),
+            institution.into(),
+            name.into(),
+            sealed.into(),
+            unix_now().into(),
+        ],
+    )?;
+    println!("🏦 BANK: connected {name}");
+    Ok(item)
+}
+
+/// ends a connection but keeps its history.
+fn disconnect(app: &App, body: &Json) -> Answer {
+    let item = field(body, "bank")?;
+    // a sync finishing now would mark the bank healthy again
+    let _paused = app.pause_sync();
+    let token = stored_token(app, item)?;
+    if !app.config.demo {
+        match remove(&app.config, &token) {
+            Err(error) if error.code != "ITEM_NOT_FOUND" => return Err(error.into()),
+            _ => {}
+        }
+    }
+    let sql = "UPDATE items SET status = 'disconnected', token = '', error = '' WHERE id = ?";
+    app.db().run(sql, &[item.into()])?;
+    Ok(obj([("ok", true.into())]))
+}

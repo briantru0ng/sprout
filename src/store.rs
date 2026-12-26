@@ -1,0 +1,351 @@
+//! the database: its tables, and everything written during a sync.
+
+use crate::categories::{INCOME, MOVE, UNCATEGORIZED, from_plaid};
+use crate::transfers::{Half, find};
+use std::collections::HashSet;
+use crate::date::{Day, parse};
+use crate::sqlite::{Db, Val};
+use crate::plaid::Changes;
+use crate::crypto::Key;
+use crate::json::Json;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS items (
+    id TEXT PRIMARY KEY,
+    institution_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    -- encrypted, empty once disconnected
+    token TEXT NOT NULL,
+    cursor TEXT NOT NULL DEFAULT '',
+    -- ok, needs_login, error or disconnected
+    status TEXT NOT NULL DEFAULT 'ok',
+    error TEXT NOT NULL DEFAULT '',
+    -- 1 once plaid has finished loading the old transactions
+    complete INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    synced_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS accounts (
+    id TEXT PRIMARY KEY,
+    item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    mask TEXT NOT NULL DEFAULT '',
+    -- depository, credit, loan, investment or other
+    type TEXT NOT NULL,
+    subtype TEXT NOT NULL DEFAULT '',
+    balance INTEGER,
+    currency TEXT NOT NULL DEFAULT 'USD'
+);
+CREATE TABLE IF NOT EXISTS transactions (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    -- cents, positive when money left the account
+    amount INTEGER NOT NULL,
+    currency TEXT NOT NULL,
+    -- the day of the purchase, and the day the bank settled it
+    day INTEGER NOT NULL,
+    posted INTEGER NOT NULL,
+    pending INTEGER NOT NULL,
+    merchant TEXT NOT NULL,
+    -- what a saved rule matches on
+    merchant_key TEXT NOT NULL,
+    plaid_category TEXT NOT NULL,
+    auto_category TEXT NOT NULL,
+    user_category TEXT,
+    -- plaid's own confidence, from VERY_HIGH to LOW or UNKNOWN
+    confidence TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS transactions_day ON transactions(day);
+CREATE INDEX IF NOT EXISTS transactions_merchant ON transactions(merchant_key);
+CREATE TABLE IF NOT EXISTS transfers (
+    out_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+    in_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+    -- matched, suggested or rejected
+    status TEXT NOT NULL,
+    PRIMARY KEY (out_id, in_id)
+);
+CREATE INDEX IF NOT EXISTS transfers_in ON transfers(in_id);
+CREATE TABLE IF NOT EXISTS rules (
+    merchant_key TEXT PRIMARY KEY,
+    category TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS balances (
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    day INTEGER NOT NULL,
+    balance INTEGER NOT NULL,
+    PRIMARY KEY (account_id, day)
+);
+-- the local model's idea of a merchant. empty means it had none
+CREATE TABLE IF NOT EXISTS guesses (
+    merchant_key TEXT PRIMARY KEY,
+    category TEXT NOT NULL,
+    model TEXT NOT NULL
+);
+-- the local model's summary of a month, and the exact facts it was written from
+CREATE TABLE IF NOT EXISTS recaps (
+    month INTEGER PRIMARY KEY,
+    facts TEXT NOT NULL,
+    headline TEXT NOT NULL,
+    picks TEXT NOT NULL,
+    at INTEGER NOT NULL
+);
+-- one authenticator app per login. the secret is encrypted, or empty for the demo's fixed code
+CREATE TABLE IF NOT EXISTS authenticators (
+    login TEXT PRIMARY KEY,
+    secret TEXT NOT NULL,
+    -- the newest code used, so none works twice
+    last_step INTEGER NOT NULL,
+    -- wrong codes in a row, and when the next try is allowed
+    failures INTEGER NOT NULL,
+    locked_until INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    -- a hash of the token, so reading this table lets nobody in
+    id TEXT PRIMARY KEY,
+    login TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    used_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+";
+
+/// one place decides what each transaction counts as. every total reads this view,
+/// so two screens can never disagree.
+fn ledger_view() -> String {
+    // a guess fills in only where plaid was lost or unsure, and never for transfers, income
+    // or unexplained deposits, so it can move spending between groups but not change totals
+    let guess = format!(
+        "CASE WHEN g.category <> '' AND g.category <> t.auto_category
+            AND t.auto_category NOT IN ('{MOVE}', '{INCOME}')
+            AND (t.auto_category = '{UNCATEGORIZED}' OR t.confidence IN ('LOW', 'UNKNOWN'))
+            AND (t.amount > 0 OR a.type = 'credit') THEN g.category END"
+    );
+    format!(
+        "DROP VIEW IF EXISTS ledger;
+        CREATE VIEW ledger AS
+        SELECT *, CASE
+            -- only cash and cards count. a loan account's own side would double the payment
+            WHEN account_type NOT IN ('depository', 'credit') THEN 'move'
+            WHEN currency <> 'USD' THEN 'unknown'
+            WHEN matched OR category = '{MOVE}' THEN 'move'
+            WHEN category = '{INCOME}' THEN 'income'
+            -- unexplained money arriving isn't negative spending
+            WHEN category = '{UNCATEGORIZED}' AND amount < 0 AND account_type = 'depository'
+                THEN 'unknown'
+            ELSE 'spend' END AS kind
+        FROM (
+            SELECT t.id, t.account_id, t.amount, t.currency, t.day, t.posted, t.pending,
+                t.merchant, t.merchant_key, t.plaid_category, t.user_category,
+                COALESCE(t.user_category, r.category, {guess}, t.auto_category) AS category,
+                t.user_category IS NULL AND r.category IS NULL AND {guess} IS NOT NULL AS guessed,
+                t.user_category IS NOT NULL OR r.category IS NOT NULL AS decided,
+                a.name AS account, a.mask, a.type AS account_type,
+                EXISTS (SELECT 1 FROM transfers x WHERE x.status = 'matched'
+                    AND (x.out_id = t.id OR x.in_id = t.id)) AS matched
+            FROM transactions t
+            JOIN accounts a ON a.id = t.account_id
+            LEFT JOIN rules r ON r.merchant_key = t.merchant_key
+            LEFT JOIN guesses g ON g.merchant_key = t.merchant_key
+        );"
+    )
+}
+
+/// opens the database and makes sure its tables exist.
+pub fn open(path: &str, key: &Key) -> Result<Db, String> {
+    let db = Db::open(path, key)?;
+    db.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
+    db.exec(SCHEMA)?;
+    // databases from before the local model existed lack this column
+    let has_confidence =
+        "SELECT 1 FROM pragma_table_info('transactions') WHERE name = 'confidence'";
+    if db.rows(has_confidence, &[])?.is_empty() {
+        db.exec("ALTER TABLE transactions ADD COLUMN confidence TEXT NOT NULL DEFAULT ''")?;
+    }
+    // in one step, because `stash enroll` opens the database while the app is using it
+    db.atomic(|| db.exec(&ledger_view()))?;
+    Ok(db)
+}
+
+/// reads a small stored setting.
+pub fn meta(db: &Db, key: &str) -> Result<Option<String>, String> {
+    let rows = db.rows("SELECT value FROM meta WHERE key = ?", &[key.into()])?;
+    Ok(rows.first().map(|row| row.text(0)))
+}
+
+/// writes a small stored setting.
+pub fn set_meta(db: &Db, key: &str, value: &str) -> Result<(), String> {
+    let sql =
+        "INSERT INTO meta VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+    db.run(sql, &[key.into(), value.into()]).map(|_| ())
+}
+
+/// saves everything one sync brought back. all of it lands together with the new cursor,
+/// so a crash halfway can't skip or repeat anything.
+pub fn save_sync(
+    db: &Db,
+    item: &str,
+    accounts: &[Json],
+    changes: &Changes,
+    today: Day,
+    now: i64,
+) -> Result<(), String> {
+    db.atomic(|| {
+        for account in accounts {
+            save_account(db, item, account, today)?;
+        }
+        for transaction in &changes.upserts {
+            save_transaction(db, transaction)?;
+        }
+        // last, because a transaction can be added and removed within one update
+        for id in &changes.removed {
+            db.run(
+                "DELETE FROM transactions WHERE id = ?",
+                &[id.as_str().into()],
+            )?;
+        }
+        db.run(
+            "UPDATE items SET cursor = ?, complete = MAX(complete, ?), synced_at = ?,
+                status = 'ok', error = '' WHERE id = ?",
+            &[
+                changes.cursor.as_str().into(),
+                changes.complete.into(),
+                now.into(),
+                item.into(),
+            ],
+        )?;
+        match_transfers(db)
+    })
+}
+
+/// saves an account and today's balance.
+fn save_account(db: &Db, item: &str, account: &Json, today: Day) -> Result<(), String> {
+    let id = account
+        .get("account_id")
+        .str()
+        .ok_or("account without an id")?;
+    let balances = account.get("balances");
+    let balance = balances.get("current").cents();
+    let text = |key: &str| account.get(key).str().unwrap_or_default();
+    let currency = balances.get("iso_currency_code").str().unwrap_or("USD");
+    db.run(
+        "INSERT INTO accounts VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
+            name = excluded.name, mask = excluded.mask, balance = excluded.balance,
+            type = excluded.type, subtype = excluded.subtype",
+        &[
+            id.into(),
+            item.into(),
+            text("name").into(),
+            text("mask").into(),
+            text("type").into(),
+            text("subtype").into(),
+            balance.into(),
+            currency.into(),
+        ],
+    )?;
+    if let Some(balance) = balance {
+        db.run(
+            "INSERT INTO balances VALUES (?, ?, ?)
+                ON CONFLICT(account_id, day) DO UPDATE SET balance = excluded.balance",
+            &[id.into(), today.into(), balance.into()],
+        )?;
+    }
+    Ok(())
+}
+
+/// saves one transaction, keeping any category you chose for it.
+fn save_transaction(db: &Db, transaction: &Json) -> Result<(), String> {
+    let text = |key: &str| transaction.get(key).str().filter(|t| !t.trim().is_empty());
+    let id = text("transaction_id").ok_or("transaction without an id")?;
+    let amount = transaction
+        .get("amount")
+        .cents()
+        .ok_or("transaction without an amount")?;
+    let posted = text("date")
+        .and_then(parse)
+        .ok_or("transaction without a date")?;
+    let day = text("authorized_date").and_then(parse).unwrap_or(posted);
+    let merchant = text("merchant_name").or(text("name")).unwrap_or("Unknown");
+    let key = text("merchant_entity_id").map_or_else(|| merchant.to_lowercase(), Into::into);
+    let currency = text("iso_currency_code").or(text("unofficial_currency_code"));
+    let sorted = transaction.get("personal_finance_category");
+    let category = sorted.get("detailed").str().unwrap_or_default();
+    let confidence = sorted.get("confidence_level").str().unwrap_or_default();
+
+    // a pending purchase gets a new id when it settles. carry over what you picked
+    let mut chosen = Val::Null;
+    if let Some(pending) = text("pending_transaction_id") {
+        let sql = "SELECT user_category FROM transactions WHERE id = ?";
+        let rows = db.rows(sql, &[pending.into()])?;
+        chosen = rows.first().and_then(|row| row.opt_text(0)).into();
+        db.run("DELETE FROM transactions WHERE id = ?", &[pending.into()])?;
+    }
+    // a changed amount or account breaks an earlier match, so it gets checked again
+    db.run(
+        "DELETE FROM transfers WHERE (out_id = ?1 OR in_id = ?1) AND EXISTS
+            (SELECT 1 FROM transactions WHERE id = ?1 AND amount <> ?2)",
+        &[id.into(), amount.into()],
+    )?;
+    db.run(
+        "INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET amount = excluded.amount, day = excluded.day,
+            posted = excluded.posted, pending = excluded.pending, merchant = excluded.merchant,
+            merchant_key = excluded.merchant_key, plaid_category = excluded.plaid_category,
+            auto_category = excluded.auto_category, confidence = excluded.confidence",
+        &[
+            id.into(),
+            text("account_id")
+                .ok_or("transaction without an account")?
+                .into(),
+            amount.into(),
+            currency.unwrap_or("USD").into(),
+            day.into(),
+            posted.into(),
+            transaction.get("pending").is_true().into(),
+            merchant.into(),
+            key.into(),
+            category.into(),
+            from_plaid(category).into(),
+            chosen,
+            confidence.into(),
+        ],
+    )?;
+    Ok(())
+}
+
+/// looks for transfers among everything not already matched. suggestions are rebuilt each
+/// time, while confirmed and rejected pairs are kept.
+pub fn match_transfers(db: &Db) -> Result<(), String> {
+    db.run("DELETE FROM transfers WHERE status = 'suggested'", &[])?;
+    let halves: Vec<Half> = db
+        .rows(
+            "SELECT id, account_id, posted, amount, category = ? FROM ledger
+                WHERE NOT matched AND NOT pending AND currency = 'USD' AND amount <> 0
+                AND account_type IN ('depository', 'credit')
+                -- if you filed it as spending yourself, that settles it
+                AND (user_category IS NULL OR user_category = ?)",
+            &[MOVE.into(), MOVE.into()],
+        )?
+        .iter()
+        .map(|row| Half {
+            id: row.text(0),
+            account: row.text(1),
+            day: row.int(2),
+            amount: row.int(3),
+            hinted: row.int(4) == 1,
+        })
+        .collect();
+    let rejected: HashSet<(String, String)> = db
+        .rows(
+            "SELECT out_id, in_id FROM transfers WHERE status = 'rejected'",
+            &[],
+        )?
+        .iter()
+        .map(|row| (row.text(0), row.text(1)))
+        .collect();
+    for pair in find(&halves, &rejected) {
+        let status = if pair.certain { "matched" } else { "suggested" };
+        let values = [pair.out_id.into(), pair.in_id.into(), status.into()];
+        db.run("INSERT INTO transfers VALUES (?, ?, ?)", &values)?;
+    }
+    Ok(())
+}

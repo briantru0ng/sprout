@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Stash</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <!-- banner -->
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <span class="brand"><img src="/icon.svg" alt="" width="24" height="24">Stash</span>
+    <nav aria-label="Pages" hidden>
+      <a href="#home">Home</a>
+      <a href="#activity">Activity</a>
+      <a href="#accounts">Accounts</a>
+    </nav>
+    <span id="synced" class="quiet"></span>
+    <button id="sync" type="button" hidden>Sync now</button>
+    <button id="signout" type="button" hidden>Sign out</button>
+  </header>
+  <p id="notice" role="status"></p>
+  <main id="main" tabindex="-1"></main>
+  <dialog id="picker" aria-labelledby="picker-title">
+    <form method="dialog">
+      <h2 id="picker-title"></h2>
+      <p id="picker-detail" class="quiet"></p>
+      <label for="picker-category">Category</label>
+      <select id="picker-category" required></select>
+      <label class="check"><input id="picker-always" type="checkbox"> <span id="picker-merchant"></span></label>
+      <div class="buttons">
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="save" class="main">Save category</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

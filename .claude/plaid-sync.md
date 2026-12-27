@@ -15,6 +15,7 @@ keeps a local copy of transactions and balances up to date with plaid, nightly a
 - "due" compares dates, so a run missed while the machine was off still happens
 - a new bank is re-synced every 3 minutes until plaid says its history is complete
 - a settled purchase replaces its pending version and keeps your category
+- each separate space uses its own plaid keys. only one sync runs at a time across all spaces
 
 ## Constraints & decisions
 - plaid's webhooks can't reach a tailnet, so everything is polled

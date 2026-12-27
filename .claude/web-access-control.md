@@ -1,7 +1,7 @@
 # web-access-control
 
 ## Purpose
-makes sure only the owner can read or change anything.
+makes sure people can read or change only their own space.
 
 ## Where it lives
 - `src/api.rs`: `check`, `private` (everything that needs a session), the policy for `/connect`
@@ -9,9 +9,10 @@ makes sure only the owner can read or change anything.
 - `compose.yml`: publishes the port on localhost only
 
 ## Behavior
-- tailscale serve adds `Tailscale-User-Login`, and it must be in `ALLOWED_LOGINS`
+- tailscale serve adds `Tailscale-User-Login`, and it must be in `ALLOWED_LOGINS` or
+  `SEPARATE_LOGINS`. it decides which space the request gets, see `family-spaces.md`
 - the host must be `PUBLIC_URL`'s, and posts need its origin and a json body
-- every `/api/` address except `/api/signin` also needs a session, see `auth-authenticator-codes.md`
+- every `/api/` address except `/api/signin` and `/api/setup/` also needs a session, see `auth-authenticator-codes.md`
 - pages themselves hold no data and load without a session. `/healthz` needs no login at all
 
 ## Constraints & decisions

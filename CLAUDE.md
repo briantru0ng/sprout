@@ -1,6 +1,6 @@
 # sprout
 
-Self-hosted, read-only view of one household's bank and card accounts, fed by Plaid. One Rust binary serves the API and the web pages from one encrypted SQLite file. It used to be called Stash, and the repo folder still is.
+Self-hosted, read-only view of a household's bank and card accounts, fed by Plaid. One Rust binary serves the API and the web pages. The main accounts are in one encrypted SQLite file, and each person in `SEPARATE_LOGINS` has another of their own. It used to be called Stash, and the repo folder still is.
 
 ## Hard limits: this runs on a tiny server
 
@@ -17,6 +17,8 @@ Measured on 2026-12-26, to compare changes against:
 
 - demo data: 11 MB of RAM
 - 300,000 transactions: 85 MB database (about 285 bytes each), 16 MB of RAM at rest, 194 MB peak while downloading the CSV, which is built in memory
+- 5 spaces, two of them with 300,000 transactions: 10 MB at rest, 20 MB after opening pages, 211 MB peak with both downloading the CSV at once
+- first sync of 10,000 transactions: 31 MB peak, or 49 MB when two people start one together
 - release build: 345 MB peak for the largest process
 
 What that means for changes:
@@ -55,7 +57,7 @@ The key is new each time, so empty that folder before running it again.
 
 - `src/main.rs` starts everything. `src/api.rs` holds the routes, `src/http.rs` the server.
 - `src/store.rs` has the tables and the `ledger` view. `src/report.rs` has the totals, `src/plan.rs` limits and bills, `src/trends.rs` the long view.
-- `src/sync.rs` and `src/plaid.rs` fetch data. `src/demo.rs` makes it up.
+- `src/sync.rs` and `src/plaid.rs` fetch data. `src/sync.rs` also has `Spaces`, which gives each login its own `App`. `src/demo.rs` makes it up.
 - `web/` is plain HTML, CSS and JavaScript, compiled into the binary. Rebuild to see a change.
 - `.claude/*.md` has one short note per feature, with the reasons behind it. Read the ones that match your task, and update them when behavior changes.
 
@@ -63,7 +65,9 @@ The key is new each time, so empty that folder before running it again.
 
 - Every total reads the `ledger` view, so two screens can't disagree. Money is whole cents, never floats.
 - The app never moves money, and asks Plaid only for transactions.
-- Getting in takes an allowed Tailscale login **and** an authenticator code. The port stays on `127.0.0.1`, because anything that reaches it directly can fake the login header.
+- A request only ever gets the `App` of the login asking. Never pass `Spaces` past `route`, or share data between spaces.
+- Syncs and CSV downloads take turns across all spaces, because two at once might not fit in memory.
+- Getting in takes an allowed Tailscale login **and** an authenticator code. The one exception is setting up the first authenticator of a separate space that has no banks. The port stays on `127.0.0.1`, because anything that reaches it directly can fake the login header.
 - Never change the labels passed to `derive`, or drop support for `STASH_KEY` and `stash-*.db`. Existing data would stop opening.
 - Never commit or print `.env`, keys, tokens or real transactions. Tests, examples and screenshots use demo data.
 - The local AI model never supplies a number, and can't mark anything as income or a transfer.

@@ -1,7 +1,9 @@
 //! who may ask, and what each address does.
 
-use crate::session::{Attempt, DEMO_CODE, has_demo_code, is_enrolled, is_signed_in, sign_in, sign_out};
-use crate::plaid::{PlaidError, exchange, link_token, remove};
+use crate::session::{
+    self, Attempt, DEMO_CODE, Setup, has_demo_code, is_enrolled, is_signed_in, sign_in, sign_out,
+};
+use crate::plaid::{Access, PlaidError, exchange, link_token, redirect_uri, remove};
 use crate::categories::{GROUPS, is_income, is_income_sql, is_move};
 use crate::store::{match_transfers, meta, set_meta, set_subtype};
 use crate::loans::{self, Loan, MAX_LOANS};
@@ -19,7 +21,7 @@ use crate::worth::worth;
 use crate::plan;
 use crate::own;
 use crate::ai;
-use crate::sync::App;
+use crate::sync::{App, Spaces};
 use std::collections::HashSet;
 use std::sync::Arc;
 use crate::report;
@@ -92,8 +94,13 @@ fn refuse<T>(status: u16, message: &str) -> Result<T, Refusal> {
     Err(Refusal(status, message.to_string()))
 }
 
-/// checks that a request comes from an allowed person using our own page, and says who.
-fn check(config: &Config, request: &Request) -> Result<String, &'static str> {
+/// checks that a request comes from an allowed person using our own page. says who, and gives
+/// their space, which is the only one the rest of the request can reach.
+fn check<'a>(
+    spaces: &'a Spaces,
+    request: &Request,
+) -> Result<(String, &'a Arc<App>), &'static str> {
+    let config = &spaces.main.config;
     // stops other sites from pointing their own domain at this server
     if request.header("host").map(str::to_lowercase).as_deref() != Some(&*config.public_host) {
         return Err("Open Sprout at its own address.");
@@ -107,7 +114,8 @@ fn check(config: &Config, request: &Request) -> Result<String, &'static str> {
             .header("tailscale-user-login")
             .map(str::to_lowercase)
     };
-    let Some(login) = login.filter(|login| config.logins.contains(login)) else {
+    let found = login.and_then(|login| spaces.of(&login).map(|app| (login, app)));
+    let Some((login, app)) = found else {
         return Err("This Tailscale login isn't allowed to use Sprout.");
     };
     if request.method == "POST" {
@@ -120,7 +128,7 @@ fn check(config: &Config, request: &Request) -> Result<String, &'static str> {
             return Err("This request didn't come from Sprout's own page.");
         }
     }
-    Ok(login)
+    Ok((login, app))
 }
 
 /// the session cookie's name. the prefix makes browsers insist on https and on this exact
@@ -148,11 +156,12 @@ fn set_cookie(config: &Config, response: &mut Response, token: &str) {
 }
 
 /// answers every request.
-pub fn handle(app: &Arc<App>, request: &Request) -> Response {
-    let mut response = route(app, request);
+pub fn handle(spaces: &Spaces, request: &Request) -> Response {
+    let config = &spaces.main.config;
+    let mut response = route(spaces, request);
     // the demo never loads plaid's script, not even here
-    if request.path == "/connect" && !app.config.demo {
-        let policy = format!("{CONNECT} {}{LINKING}", app.config.public_url);
+    if request.path == "/connect" && !config.demo {
+        let policy = format!("{CONNECT} {}{LINKING}", config.public_url);
         response.headers.push(("Content-Security-Policy", policy));
     } else {
         response = response.isolated();
@@ -182,17 +191,18 @@ fn page(config: &Config, html: &str) -> Response {
 }
 
 /// picks the page or data for an address.
-fn route(app: &Arc<App>, request: &Request) -> Response {
+fn route(spaces: &Spaces, request: &Request) -> Response {
     let (method, path) = (request.method.as_str(), request.path.as_str());
     // docker's health check comes from inside the container, without a login
     if (method, path) == ("GET", "/healthz") {
-        return match app.db().rows("SELECT 1", &[]) {
-            Ok(_) => Response::new(200, "text/plain", "ok"),
-            Err(_) => Response::new(500, "text/plain", "database is not answering"),
+        let answers = |app: &Arc<App>| app.db().rows("SELECT 1", &[]).is_ok();
+        return match spaces.all().all(answers) {
+            true => Response::new(200, "text/plain", "ok"),
+            false => Response::new(500, "text/plain", "database is not answering"),
         };
     }
-    let login = match check(&app.config, request) {
-        Ok(login) => login,
+    let (login, app) = match check(spaces, request) {
+        Ok(found) => found,
         Err(reason) => return Response::new(403, "text/plain; charset=utf-8", reason),
     };
     const SCRIPT: &str = "text/javascript; charset=utf-8";
@@ -215,6 +225,9 @@ fn route(app: &Arc<App>, request: &Request) -> Response {
         ("POST", "/api/signin") => {
             enter(app, &login, request).unwrap_or_else(|e| to_response(Err(e)))
         }
+        ("POST", "/api/setup/start" | "/api/setup/finish") => {
+            set_up(app, &login, request).unwrap_or_else(|e| to_response(Err(e)))
+        }
         _ => private(app, &login, request).unwrap_or_else(|e| to_response(Err(e))),
     }
 }
@@ -230,6 +243,13 @@ fn enter(app: &App, login: &str, request: &Request) -> Result<Response, Refusal>
             println!("🔑 SIGN IN: {login}");
             Ok(response)
         }
+        problem => refuse_attempt(login, &problem),
+    }
+}
+
+/// explains why a code didn't get anyone in.
+fn refuse_attempt<T>(login: &str, problem: &Attempt) -> Result<T, Refusal> {
+    match problem {
         Attempt::Wrong => {
             eprintln!("⚠️ WARNING: wrong code for {login}");
             refuse(
@@ -248,7 +268,45 @@ fn enter(app: &App, login: &str, request: &Request) -> Result<Response, Refusal>
                 ),
             )
         }
-        Attempt::NotSetUp => refuse(409, "No authenticator is set up for this login yet."),
+        Attempt::NotSetUp | Attempt::Welcome(_) => {
+            refuse(409, "No authenticator is set up for this login yet.")
+        }
+    }
+}
+
+/// lets a person with a separate space set up their own authenticator. the main space already
+/// holds data, so there it takes the server's terminal.
+fn set_up(app: &App, login: &str, request: &Request) -> Result<Response, Refusal> {
+    const ASK: &str = "An authenticator is already set up. Sign in with it, or ask whoever runs the server for a new one.";
+    if app.owner.is_none() {
+        return refuse(403, "Set up this login on the server, with sprout enroll.");
+    }
+    let body = Json::parse(&request.body).unwrap_or(Json::Null);
+    let code = body.get("code").str().unwrap_or_default();
+    let token = request.cookie(cookie_name(&app.config)).unwrap_or_default();
+    let now = unix_now();
+    let db = app.db();
+    let known = is_signed_in(&db, login, token, now)?;
+    if request.path == "/api/setup/start" {
+        return match session::start_setup(&db, &app.config, login, known, code, now)? {
+            Setup::Done(setup) => Ok(to_response(Ok(setup))),
+            Setup::Refused(problem) => refuse_attempt(login, &problem),
+            Setup::NotAllowed | Setup::Expired => refuse(403, ASK),
+        };
+    }
+    match session::finish_setup(&db, &app.config, login, known, code, now)? {
+        Setup::Done(token) => {
+            println!("🔑 SETUP: {login} set up an authenticator");
+            let mut response = to_response(Ok(obj([("ok", true.into())])));
+            set_cookie(&app.config, &mut response, &token);
+            Ok(response)
+        }
+        Setup::Refused(problem) => refuse_attempt(login, &problem),
+        Setup::NotAllowed => refuse(403, ASK),
+        Setup::Expired => refuse(
+            410,
+            "That took too long or had too many tries. Start again.",
+        ),
     }
 }
 
@@ -262,6 +320,9 @@ fn private(app: &Arc<App>, login: &str, request: &Request) -> Result<Response, R
             ("login".to_string(), login.into()),
             ("enrolled".to_string(), is_enrolled(&db, login)?.into()),
         ];
+        if app.owner.is_some() && session::is_unclaimed(&db, login)? {
+            answer.push(("setup".to_string(), true.into()));
+        }
         if has_demo_code(&db, &app.config)? {
             answer.push(("code".to_string(), DEMO_CODE.into()));
         }
@@ -275,7 +336,7 @@ fn private(app: &Arc<App>, login: &str, request: &Request) -> Result<Response, R
             set_cookie(&app.config, &mut response, "");
             response
         }
-        ("GET", "/api/export.csv") => match report::csv(&app.db()) {
+        ("GET", "/api/export.csv") => match export(app) {
             Ok(text) => {
                 let mut file = Response::new(200, "text/csv; charset=utf-8", text);
                 let name = "attachment; filename=\"sprout.csv\"".to_string();
@@ -288,6 +349,13 @@ fn private(app: &Arc<App>, login: &str, request: &Request) -> Result<Response, R
         ("POST", _) => to_response(write(app, request)),
         _ => Response::new(405, "text/plain", "not supported"),
     })
+}
+
+/// builds the csv. one at a time across all spaces, because a long history takes most of the
+/// memory there is.
+fn export(app: &App) -> Result<String, String> {
+    let _turn = app.export_turn();
+    report::csv(&app.db())
 }
 
 /// wraps an answer as a json response.
@@ -308,7 +376,7 @@ fn read(app: &App, request: &Request) -> Answer {
         "/api/plan" => Ok(plan::plan(&app.db(), today)?),
         "/api/trends" => Ok(trends(&app.db(), today)?),
         "/api/worth" => Ok(worth(&app.db(), request, today)?),
-        "/api/accounts" => Ok(report::accounts(&app.db())?),
+        "/api/accounts" => accounts(app),
         "/api/ai" => Ok(ai_status(app)),
         "/api/categories" => Ok(report::categories(&app.db())?),
         "/api/goals" => Ok(goals::goals(&app.db(), today)?),
@@ -339,10 +407,73 @@ fn write(app: &Arc<App>, request: &Request) -> Answer {
         "/api/guesses" => accept_guesses(app, &body),
         "/api/ask" => ask(app, &body),
         "/api/ai" => set_ai(app, &body),
+        "/api/plaid" => save_keys(app, &body),
         "/api/link/token" => start_link(app, &body),
         "/api/link/finish" => finish_link(app, &body),
         "/api/disconnect" => disconnect(app, &body),
         _ => refuse(404, "There's nothing at this address."),
+    }
+}
+
+/// the accounts, and whether this space can connect more.
+fn accounts(app: &App) -> Answer {
+    let keys = obj([
+        // only ever whether they're there. the keys themselves never leave the server
+        ("ready", app.access()?.is_some().into()),
+        ("own", app.owner.is_some().into()),
+        ("env", app.config.plaid_env.as_str().into()),
+        ("redirect", redirect_uri(&app.config).into()),
+    ]);
+    let mut answer = report::accounts(&app.db())?;
+    if let Json::Obj(parts) = &mut answer {
+        parts.push(("plaid".to_string(), keys));
+    }
+    Ok(answer)
+}
+
+/// saves the plaid account of a separate space, once plaid accepts it. this must stay outside
+/// /api/link/, which is what plaid's own script on /connect can reach.
+fn save_keys(app: &App, body: &Json) -> Answer {
+    if app.owner.is_none() {
+        return refuse(403, "The main space uses the Plaid keys in .env.");
+    }
+    let (client, secret) = (field(body, "client")?.trim(), field(body, "secret")?.trim());
+    let is_key = |text: &str| {
+        (1..=100).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric())
+    };
+    if !is_key(client) || !is_key(secret) {
+        return refuse(
+            400,
+            "Plaid keys are only letters and numbers. Copy them again.",
+        );
+    }
+    let sql = "SELECT 1 FROM items WHERE status NOT IN ('disconnected', 'manual') LIMIT 1";
+    let has_banks = !app.db().rows(sql, &[])?.is_empty();
+    // a connection belongs to the plaid account that made it
+    if has_banks && app.access()?.is_some_and(|old| old.client != client) {
+        return refuse(
+            409,
+            "Your banks are connected through another Plaid account. Disconnect them before changing the client ID.",
+        );
+    }
+    let access = Access {
+        config: &app.config,
+        client: client.to_string(),
+        secret: secret.to_string(),
+    };
+    // asking for a sign-in shows both a wrong key and an address that isn't allowed yet
+    link_token(&access, None)?;
+    app.save_access(&access)?;
+    // a sign-in begun with the old keys can't be finished with these
+    app.db().run("DELETE FROM meta WHERE key = 'link'", &[])?;
+    Ok(obj([("ok", true.into())]))
+}
+
+/// the plaid account to use, or what to do when there's none yet.
+fn need_access(app: &App) -> Result<Access<'_>, Refusal> {
+    match app.access()? {
+        Some(access) => Ok(access),
+        None => refuse(409, "Add your Plaid keys on the Accounts page first."),
     }
 }
 
@@ -863,7 +994,7 @@ fn start_link(app: &App, body: &Json) -> Answer {
     } else {
         Some(stored_token(app, item)?)
     };
-    let token = link_token(&app.config, existing.as_deref())?;
+    let token = link_token(&need_access(app)?, existing.as_deref())?;
     // kept here so the sign-in can resume after the bank sends the browser back
     let pending = obj([
         ("token", token.as_str().into()),
@@ -906,7 +1037,7 @@ fn finish_link(app: &Arc<App>, body: &Json) -> Answer {
     // old transactions can take minutes, so don't hold the page up
     let app = Arc::clone(app);
     thread::spawn(move || {
-        if let Err(error) = app.sync(Some(&item)) {
+        if let Err(error) = app.sync_next(&item) {
             eprintln!("❌ ERROR: first sync: {error}");
         }
     });
@@ -932,7 +1063,7 @@ fn add_bank(app: &App, body: &Json) -> Result<String, Refusal> {
             "These accounts are already connected. To fix a bank, use Reconnect.",
         );
     }
-    let (item, token) = exchange(&app.config, public_token)?;
+    let (item, token) = exchange(&need_access(app)?, public_token)?;
     let sealed = seal(&app.config.token_key, &item, &token)?;
     app.db().run(
         "INSERT INTO items (id, institution_id, name, token, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -955,7 +1086,7 @@ fn disconnect(app: &App, body: &Json) -> Answer {
     let _paused = app.pause_sync();
     let token = stored_token(app, item)?;
     if !app.config.demo {
-        match remove(&app.config, &token) {
+        match remove(&need_access(app)?, &token) {
             Err(error) if error.code != "ITEM_NOT_FOUND" => return Err(error.into()),
             _ => {}
         }

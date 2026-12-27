@@ -131,8 +131,75 @@ function door(tag, props, ...asked) {
     el("div", { class: "door-main" }, asked, el("p", { class: "quiet door-note" }, icon("lock"), "Sprout can only read your accounts. It can't move money.")));
 }
 
+/** runs a form's work, showing what went wrong inside the form. */
+function submitting(problem, work) {
+  return async (event) => {
+    event.preventDefault();
+    const button = event.target.querySelector("button.main");
+    button.disabled = true;
+    problem.textContent = "";
+    try {
+      await work();
+    } catch (error) {
+      if (!error.locked) problem.textContent = error.message;
+    }
+    button.disabled = false;
+  };
+}
+
+/** a line for what went wrong, read out when it changes. */
+const problemLine = () => el("p", { class: "alert", role: "alert" });
+
+/** a box for a 6-digit code. */
+const codeInput = (id) => el("input", { type: "text", id, class: "code", inputmode: "numeric", autocomplete: "one-time-code", maxlength: 7, required: true });
+
+/** draws a qr code from rows of 1 and 0, with the white edge scanners need. */
+function qr(rows) {
+  const dark = rows.flatMap((row, y) => [...row].map((one, x) => one === "1" ? `M${x + 4} ${y + 4}h1v1h-1z` : ""));
+  const size = rows.length + 8;
+  return svg("svg", { class: "qr", viewBox: `0 0 ${size} ${size}`, role: "img", "aria-label": "QR code for your authenticator app", "shape-rendering": "crispEdges" },
+    svg("rect", { width: size, height: size, fill: "#fff" }), svg("path", { d: dark.join(""), fill: "#000" }));
+}
+
+/** the steps for adding an authenticator that the server has just made. */
+function enrolling({ squares, address, secret }, title) {
+  const [problem, input] = [problemLine(), codeInput("setup-code")];
+  const save = submitting(problem, async () => {
+    try {
+      await ask("/api/setup/finish", { code: input.value });
+    } catch (error) {
+      input.value = "";
+      input.focus();
+      throw error;
+    }
+    await show();
+  });
+  return el("form", { class: "fields", onsubmit: save }, title,
+    el("p", {}, "In Microsoft Authenticator, choose Add account, then Other account, and scan this:"),
+    squares.length ? qr(squares) : null,
+    el("p", {}, el("a", { href: address }, "Add it on this phone"), " instead, or type in this key:"),
+    el("pre", { class: "key" }, secret.replace(/.{4}(?=.)/g, "$& ")),
+    el("label", { for: "setup-code" }, "6-digit code the app shows"), input, problem,
+    el("button", { class: "main" }, "Finish setup"));
+}
+
+/** a first visit: this person has a space, and no authenticator yet. */
+function firstVisit(login) {
+  const problem = problemLine();
+  const title = () => el("h1", {}, "Set up your sign-in");
+  const begin = submitting(problem, async () => {
+    const setup = await ask("/api/setup/start", {});
+    main.replaceChildren(door("div", {}, enrolling(setup, title())));
+  });
+  main.replaceChildren(door("form", { onsubmit: begin }, title(),
+    el("p", {}, `This is a new, private space for ${login}. Nobody else who uses Sprout can open it.`),
+    el("p", { class: "quiet" }, "Whoever runs this server holds the key to its files, so they could still read them."),
+    el("p", {}, "You need an authenticator app, like Microsoft Authenticator, on your phone."),
+    problem, el("button", { class: "main" }, "Show my QR code")));
+}
+
 /** takes every figure off the screen and asks for a code. */
-function lock({ login, enrolled, code }) {
+function lock({ login, enrolled, code, setup }) {
   visit += 1;
   clearTimeout(idle);
   categories = [];
@@ -148,6 +215,10 @@ function lock({ login, enrolled, code }) {
   synced([]);
   notice.textContent = "";
   signedIn(false);
+  if (setup) {
+    firstVisit(login);
+    return;
+  }
   const again = el("button", { type: "button", onclick: show }, "Check again");
   if (!enrolled) {
     main.replaceChildren(door("div", {}, el("h1", {}, "Set up Microsoft Authenticator"),
@@ -155,8 +226,7 @@ function lock({ login, enrolled, code }) {
       el("pre", {}, `sudo docker compose exec sprout sprout enroll ${login}`), el("div", { class: "buttons" }, again)));
     return;
   }
-  const problem = el("p", { class: "alert", role: "alert" });
-  const input = el("input", { type: "text", id: "code", class: "code", inputmode: "numeric", autocomplete: "one-time-code", maxlength: 7, required: true });
+  const [problem, input] = [problemLine(), codeInput("code")];
   const button = el("button", { class: "main" }, "Sign in");
   const submit = async (event) => {
     event.preventDefault();
@@ -1281,8 +1351,44 @@ function drawFlow(box, { sources, uses, total }, width, title) {
   box.replaceChildren(svg("svg", { class: "flow", width, height, role: "img", "aria-label": label }, ...bands, ...nodes.flat()), tip);
 }
 
+/** asks for a person's own plaid keys. */
+function plaidForm({ redirect, env }, isFirst) {
+  const problem = problemLine();
+  const box = (id, type) => el("input", { type, id, maxlength: 100, autocomplete: "off", autocapitalize: "none", spellcheck: "false", required: true });
+  const [client, secret] = [box("plaid-client", "text"), box("plaid-secret", "password")];
+  const save = submitting(problem, async () => {
+    await ask("/api/plaid", { client: client.value.trim(), secret: secret.value.trim() });
+    await show();
+  });
+  return el("form", { class: "fields", onsubmit: save },
+    isFirst ? el("p", {}, "Your banks connect through your own Plaid account. Make one at ", el("a", { href: "https://dashboard.plaid.com", target: "_blank", rel: "noreferrer" }, "dashboard.plaid.com"), ", then:") : null,
+    el("p", {}, "In Plaid's dashboard, allow this redirect address:"), el("pre", { class: "key" }, redirect),
+    el("label", { for: "plaid-client" }, "Client ID"), client,
+    el("label", { for: "plaid-secret" }, `Secret for ${env}`), secret,
+    el("p", { class: "quiet" }, "Stored encrypted, and never shown again."), problem,
+    el("div", { class: "buttons" }, el("button", { class: "main" }, "Save keys")));
+}
+
+/** what a person with their own space can change about it. */
+function ownSpace(plaid) {
+  const card = el("section", { class: "card space" });
+  const [problem, input] = [problemLine(), codeInput("current-code")];
+  const begin = submitting(problem, async () => {
+    const setup = await ask("/api/setup/start", { code: input.value });
+    card.replaceChildren(enrolling(setup, el("h2", {}, "Set up the new phone")));
+  });
+  card.append(el("h2", {}, icon("lock"), "Your space"),
+    el("details", {}, el("summary", {}, "Change Plaid keys"), plaidForm(plaid, false)),
+    el("details", {}, el("summary", {}, "Move sign-in to a new phone"),
+      el("form", { class: "fields", onsubmit: begin }, el("label", { for: "current-code" }, "6-digit code from the phone you use now"), input, problem,
+        el("div", { class: "buttons" }, el("button", { class: "main" }, "Continue")))));
+  return card;
+}
+
 /** shown before any bank is connected. */
-function welcome() {
+async function welcome() {
+  const { plaid } = await ask("/api/accounts");
+  if (!plaid.ready) return el("div", { class: "narrow" }, el("h1", {}, "Add your Plaid keys"), plaidForm(plaid, true));
   return el("div", { class: "narrow" }, el("h1", {}, "Connect your first bank"),
     el("p", {}, "Sprout can read balances and transactions. It can't move money. Start with one bank and check that the numbers look right before you add the rest."),
     el("p", {}, el("a", { class: "button-link", href: "/connect" }, icon("plus"), "Connect a bank")));
@@ -1372,9 +1478,11 @@ async function accounts() {
         el("span", {}, accountName(account), account.type === "depository" ? typePicker(account) : el("small", { class: "quiet" }, ` ${account.subtype}`)))),
         el("td", {}, account.balance === null ? "–" : `${money(account.balance)}${owed ? " owed" : ""}`));
     })))));
+  if (!data.plaid.ready && !data.banks.length) return welcome();
   return [el("div", { class: "bank-head bank" }, el("div", { class: "grow" }, el("h1", {}, "Accounts"),
     el("p", { class: "quiet" }, `${data.banks.length} bank connection${data.banks.length === 1 ? "" : "s"} used. Plaid's free plan allows 10 in total, and disconnecting doesn't give one back.`)),
-  el("div", { class: "buttons" }, el("a", { href: "/api/export.csv", class: "button", download: true }, icon("download"), "Download everything as CSV"), el("a", { class: "button-link", href: "/connect" }, icon("plus"), "Connect a bank"))), banks];
+  el("div", { class: "buttons" }, el("a", { href: "/api/export.csv", class: "button", download: true }, icon("download"), "Download everything as CSV"), el("a", { class: "button-link", href: "/connect" }, icon("plus"), "Connect a bank"))), banks,
+  data.plaid.own ? ownSpace(data.plaid) : null];
 }
 
 /** a loan's own name, or its place on the bill. */

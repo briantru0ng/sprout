@@ -113,12 +113,16 @@ main { max-width: 1240px; margin: 0 auto; padding: 24px 32px 64px; display: grid
 .door-main label { margin-top: 10px; font-weight: 550; }
 .door .code { width: 100%; padding: 10px 12px; text-align: center; font-size: 1.75rem; font-weight: 600; letter-spacing: 0.25em; font-variant-numeric: tabular-nums; }
 .door-main .main { width: 100%; min-height: 46px; }
-.door-main .alert:empty { display: none; }
+.alert:empty { display: none; }
+.qr { display: block; width: min(220px, 100%); margin: 0 auto; border-radius: 8px; }
+.key { overflow-wrap: anywhere; user-select: all; }
+.space details > summary { cursor: pointer; padding: 8px 0; }
+.space details > .fields { max-width: 460px; padding: 4px 0 12px; }
 .door-note { display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; }
 .door-note .icon { margin-top: 1px; }
 pre { margin: 0; padding: 12px; background: var(--wash); border-radius: 8px; white-space: pre-wrap; }
 
-button, .button, select, input[type="search"], input[type="text"], input[type="number"], input[type="date"] {
+button, .button, select, input[type="search"], input[type="text"], input[type="password"], input[type="number"], input[type="date"] {
   font: inherit; color: var(--ink); background-color: var(--card);
   border: 1px solid var(--rule); border-radius: 9px; padding: 6px 12px; min-height: 38px;
 }

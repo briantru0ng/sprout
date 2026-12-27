@@ -12,6 +12,13 @@ const PAGE_SIZE: i64 = 500;
 const HISTORY_DAYS: i64 = 730;
 const ATTEMPTS: u32 = 3;
 
+/// whose plaid account a call goes through.
+pub struct Access<'a> {
+    pub config: &'a Config,
+    pub client: String,
+    pub secret: String,
+}
+
 /// a failed call. `code` is plaid's error code, or `NETWORK` if it never answered.
 #[derive(Clone, Debug)]
 pub struct PlaidError {
@@ -57,7 +64,8 @@ pub struct Changes {
 }
 
 /// calls an endpoint, retrying when plaid or the network hiccups.
-fn call(config: &Config, path: &str, mut body: Vec<(String, Json)>) -> Result<Json, PlaidError> {
+fn call(access: &Access, path: &str, mut body: Vec<(String, Json)>) -> Result<Json, PlaidError> {
+    let config = access.config;
     // every call comes through here, so the demo can't reach plaid whatever else goes wrong
     if config.demo {
         return Err(PlaidError {
@@ -65,8 +73,8 @@ fn call(config: &Config, path: &str, mut body: Vec<(String, Json)>) -> Result<Js
             message: "demo mode doesn't use plaid".into(),
         });
     }
-    body.push(("client_id".into(), config.plaid_client.as_str().into()));
-    body.push(("secret".into(), config.plaid_secret.as_str().into()));
+    body.push(("client_id".into(), access.client.as_str().into()));
+    body.push(("secret".into(), access.secret.as_str().into()));
     let (url, body) = (
         format!("{}{path}", config.plaid_url),
         Json::Obj(body).to_string(),
@@ -116,13 +124,13 @@ pub fn redirect_uri(config: &Config) -> String {
 }
 
 /// starts a bank sign-in. with a token, repairs that connection instead of making one.
-pub fn link_token(config: &Config, existing: Option<&str>) -> Result<String, PlaidError> {
+pub fn link_token(access: &Access, existing: Option<&str>) -> Result<String, PlaidError> {
     let mut request = body([
         ("client_name", "Sprout".into()),
         ("language", "en".into()),
         ("country_codes", vec!["US".into()].into()),
         ("user", obj([("client_user_id", "owner".into())])),
-        ("redirect_uri", redirect_uri(config).into()),
+        ("redirect_uri", redirect_uri(access.config).into()),
     ]);
     match existing {
         Some(token) => request.push(("access_token".into(), token.into())),
@@ -133,7 +141,7 @@ pub fn link_token(config: &Config, existing: Option<&str>) -> Result<String, Pla
             request.push(("transactions".into(), history));
         }
     }
-    let answer = call(config, "/link/token/create", request)?;
+    let answer = call(access, "/link/token/create", request)?;
     Ok(answer
         .get("link_token")
         .str()
@@ -142,9 +150,9 @@ pub fn link_token(config: &Config, existing: Option<&str>) -> Result<String, Pla
 }
 
 /// swaps the one-time token from the sign-in for (item id, access token).
-pub fn exchange(config: &Config, public_token: &str) -> Result<(String, String), PlaidError> {
+pub fn exchange(access: &Access, public_token: &str) -> Result<(String, String), PlaidError> {
     let request = body([("public_token", public_token.into())]);
-    let answer = call(config, "/item/public_token/exchange", request)?;
+    let answer = call(access, "/item/public_token/exchange", request)?;
     match (
         answer.get("item_id").str(),
         answer.get("access_token").str(),
@@ -158,9 +166,9 @@ pub fn exchange(config: &Config, public_token: &str) -> Result<(String, String),
 }
 
 /// every account on a connection with its latest balance.
-pub fn accounts(config: &Config, token: &str) -> Result<Vec<Json>, PlaidError> {
+pub fn accounts(access: &Access, token: &str) -> Result<Vec<Json>, PlaidError> {
     let answer = call(
-        config,
+        access,
         "/accounts/get",
         body([("access_token", token.into())]),
     )?;
@@ -168,9 +176,9 @@ pub fn accounts(config: &Config, token: &str) -> Result<Vec<Json>, PlaidError> {
 }
 
 /// ends a connection at plaid's side.
-pub fn remove(config: &Config, token: &str) -> Result<(), PlaidError> {
+pub fn remove(access: &Access, token: &str) -> Result<(), PlaidError> {
     call(
-        config,
+        access,
         "/item/remove",
         body([("access_token", token.into())]),
     )
@@ -178,10 +186,10 @@ pub fn remove(config: &Config, token: &str) -> Result<(), PlaidError> {
 }
 
 /// gathers everything that changed since the cursor.
-pub fn changes(config: &Config, token: &str, start: &str) -> Result<Changes, PlaidError> {
+pub fn changes(access: &Access, token: &str, start: &str) -> Result<Changes, PlaidError> {
     let mut restarts = 0;
     loop {
-        match all_pages(config, token, start) {
+        match all_pages(access, token, start) {
             // the data shifted while paging, and plaid says to begin again from the start
             Err(e) if e.code == "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION" && restarts < 3 => {
                 restarts += 1;
@@ -192,7 +200,7 @@ pub fn changes(config: &Config, token: &str, start: &str) -> Result<Changes, Pla
 }
 
 /// walks the pages of one update.
-fn all_pages(config: &Config, token: &str, start: &str) -> Result<Changes, PlaidError> {
+fn all_pages(access: &Access, token: &str, start: &str) -> Result<Changes, PlaidError> {
     let mut changes = Changes {
         cursor: start.to_string(),
         ..Changes::default()
@@ -202,7 +210,7 @@ fn all_pages(config: &Config, token: &str, start: &str) -> Result<Changes, Plaid
         if !changes.cursor.is_empty() {
             request.push(("cursor".into(), changes.cursor.as_str().into()));
         }
-        let page = call(config, "/transactions/sync", request)?;
+        let page = call(access, "/transactions/sync", request)?;
         changes.upserts.extend_from_slice(page.get("added").items());
         changes
             .upserts

@@ -64,6 +64,8 @@ DEMO=off
 SPROUT_KEY=$key
 PUBLIC_URL=${public_url%/}
 ALLOWED_LOGINS=$login
+# people who get a private space of their own, separated by commas
+SEPARATE_LOGINS=
 PLAID_ENV=$plaid_env
 PLAID_CLIENT_ID=$client_id
 PLAID_SECRET=$secret

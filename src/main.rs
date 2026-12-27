@@ -27,7 +27,7 @@ mod transfers;
 mod trends;
 mod worth;
 
-use crate::sync::{App, schedule};
+use crate::sync::{Spaces, schedule};
 use crate::config::Config;
 use std::net::TcpListener;
 use std::process::exit;
@@ -38,14 +38,16 @@ use std::thread;
 /// sets everything up and serves until stopped.
 fn run() -> Result<(), String> {
     let config = Config::load()?;
-    let db = store::open(&config.database, &config.database_key)?;
     let words: Vec<String> = args().skip(1).collect();
     match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => {}
-        ["enroll", login] => return session::enroll(&db, &config, login),
-        ["unlock", login] => return session::unlock(&db, &config, login),
+        ["enroll", login] => return session::enroll(&config, login),
+        ["unlock", login] => return session::unlock(&config, login),
         _ => return Err("use sprout enroll <login> or sprout unlock <login>".into()),
     }
+    // before the port, so nothing answers until every database has opened
+    let spaces = Arc::new(Spaces::open(config)?);
+    let config = Arc::clone(&spaces.main.config);
     let address = ("0.0.0.0", config.port);
     let listener = TcpListener::bind(address).map_err(|e| format!("port {}: {e}", config.port))?;
     println!(
@@ -58,22 +60,20 @@ fn run() -> Result<(), String> {
         let address = plaid::redirect_uri(&config);
         println!("🔗 REDIRECT: allow {address} in plaid's dashboard");
     }
-    let model = ai::chosen(&db, &config)?;
-    let app = Arc::new(App::new(config, db, model));
-    if app.config.demo {
-        demo::prepare(&app)?;
+    if config.demo {
+        demo::prepare(&spaces.main)?;
     }
-    let scheduled = Arc::clone(&app);
+    let scheduled = Arc::clone(&spaces);
     thread::spawn(move || schedule(&scheduled));
-    if let Some(ai) = app.ai() {
+    if let Some(ai) = spaces.main.ai() {
         println!("🧠 AI: using {} at {}", ai.model, ai.url);
     }
     // always there, because the settings page can turn the model on later
-    let helped = Arc::clone(&app);
+    let helped = Arc::clone(&spaces);
     thread::spawn(move || ai::work(&helped));
     http::serve(
         &listener,
-        Arc::new(move |request| api::handle(&app, request)),
+        Arc::new(move |request| api::handle(&spaces, request)),
     )
 }
 

@@ -10,6 +10,7 @@ makes the database file, and any copy of it, unreadable without `SPROUT_KEY`.
 ## Behavior
 - a wrong key, or a file that isn't encrypted, stops the start and changes nothing
 - bank tokens and authenticator secrets are encrypted again inside, with another key
+- each separate space has its own file and key, both worked out from `SPROUT_KEY` and the login
 
 ## Constraints & decisions
 - sqlcipher replaces sqlite with the same functions, so there's still no crate

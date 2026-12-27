@@ -1,6 +1,6 @@
 # sprout
 
-Your own bank and card accounts in one place, read-only, on your own machine. One Rust binary and one encrypted SQLite file, fed by Plaid.
+Your own bank and card accounts in one place, read-only, on your own machine. One Rust binary and one encrypted SQLite file per person, fed by Plaid.
 
 ![The dashboard: net worth, money in and out, spending against last month, and a pie of where it went](docs/screenshots/dashboard.png)
 
@@ -126,6 +126,26 @@ It takes both an allowed Tailscale login and a code from your authenticator app.
 - **Too many wrong codes:** after 5 in a row you wait 15 minutes, and longer each time after that. `sudo docker compose exec sprout sprout unlock <login>` ends the wait.
 - **Good codes refused:** check the server's clock with `timedatectl`. Codes depend on the time.
 
+## Adding family members
+
+Each person can have a private space on the same server, with their own database, Plaid account and authenticator. There's no combined view, and money sent between you isn't matched up.
+
+1. Add them to your tailnet, so they have a Tailscale login and can open the app's address.
+2. Add that login to `SEPARATE_LOGINS` in `.env`, then run `sudo docker compose up -d`.
+3. They open the app on their own device and scan the QR code it shows. You don't need to be there.
+4. They enter the keys of their own Plaid account, and connect a bank. The app shows the redirect address to allow in Plaid's dashboard. Their keys must be for the same `PLAID_ENV` as yours.
+
+Good to know:
+
+- **You could still read their data.** The app keeps people apart, but anyone with root on the server has the key to every file. Tell them before they connect a bank.
+- **Use separate devices.** Tailscale says whose device it is, not who is holding it. On a shared tablet, everyone opens the space of the login it's signed in with.
+- **Until they set up their authenticator,** their Tailscale login alone can claim the space. It's empty then. If someone else got there first, `sprout enroll <login>` takes it back.
+- **New phone:** they move their sign-in on the Accounts page. For a lost phone, run `sprout enroll <login>` on the server.
+- **Sharing instead:** people in `ALLOWED_LOGINS` all see the same accounts, the main ones. Moving someone from there to `SEPARATE_LOGINS` starts them with an empty space.
+- **Removing someone:** have them disconnect their banks first, then take their login out of the list. Their file stays in `/data` until you delete it. The log says which file is whose each time Sprout starts.
+
+There can be up to 8 separate spaces.
+
 ## Keeping it safe
 
 - **Back up `.env` somewhere safe.** The database can't be opened without `SPROUT_KEY`. Lose it and all your history is gone.
@@ -235,8 +255,9 @@ Sprout used to be called Stash. Your `.env` and data keep working as they are: `
 | `DEMO` | `on` shows made-up data instead of your accounts. `off` if left out |
 | `SPROUT_KEY` | encrypts everything stored. Lose it and all your history is gone |
 | `PUBLIC_URL` | the app's address |
-| `ALLOWED_LOGINS` | Tailscale logins that may use it, separated by commas |
-| `PLAID_ENV`, `PLAID_CLIENT_ID`, `PLAID_SECRET` | Plaid access |
+| `ALLOWED_LOGINS` | Tailscale logins that share the main accounts, separated by commas |
+| `SEPARATE_LOGINS` | Tailscale logins that each get a private space, separated by commas. Can be empty |
+| `PLAID_ENV`, `PLAID_CLIENT_ID`, `PLAID_SECRET` | Plaid access for the main accounts. `PLAID_ENV` applies to everyone |
 | `SYNC_TIME`, `TZ` | when the nightly sync runs |
 | `OLLAMA_URL`, `OLLAMA_MODEL` | the local model, unless you chose another one in Settings or turned it off there |
 

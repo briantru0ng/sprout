@@ -11,7 +11,7 @@ use crate::json::{Json, obj};
 use crate::store::{meta, set_meta};
 use crate::config::Config;
 use crate::own::Names;
-use crate::sync::App;
+use crate::sync::{App, Spaces};
 use crate::sqlite::Db;
 use std::thread;
 
@@ -445,42 +445,54 @@ pub fn understand(
     Ok(to_search(&ai.ask(&rules, question, schema)?, today, names))
 }
 
-/// runs forever, doing whatever ai work is waiting.
-pub fn work(app: &App) {
-    let mut wait_until: Option<Instant> = None;
-    let mut last = None;
+/// one piece of work for one space. true when there may be more.
+fn step(app: &App, ai: &Ollama) -> Result<bool, String> {
+    if sort_merchants(app, ai)? {
+        return Ok(true);
+    }
+    recap(app, ai).map(|()| false)
+}
+
+/// runs forever, doing whatever ai work is waiting. the spaces take turns, one batch each.
+pub fn work(spaces: &Spaces) {
+    // each space can use a model of its own, so each remembers its last one and its own wait
+    let mut states: Vec<(Option<Ollama>, Option<Instant>)> =
+        spaces.all().map(|_| (None, None)).collect();
     loop {
-        // read again each time, because the settings page can change it
-        let now = app.ai();
-        if now != last {
-            wait_until = None;
-            last.clone_from(&now);
-        }
-        if let Some(ai) = &now
-            && (app.ai_error().is_empty() || wait_until.is_none_or(|until| Instant::now() >= until))
-        {
-            match sort_merchants(app, ai).and_then(|busy| match busy {
-                true => Ok(true),
-                false => recap(app, ai).map(|()| false),
-            }) {
+        let mut is_busy = false;
+        for (app, (last, wait_until)) in spaces.all().zip(&mut states) {
+            // read again each time, because the settings page can change it
+            let now = app.ai();
+            if now != *last {
+                *wait_until = None;
+                last.clone_from(&now);
+            }
+            let Some(ai) = &now else {
+                continue;
+            };
+            let is_waiting = wait_until.is_some_and(|until| Instant::now() < until);
+            if is_waiting && !app.ai_error().is_empty() {
+                continue;
+            }
+            match step(app, ai) {
                 // the answer is about a model that isn't in use anymore
-                _ if app.ai() != now => continue,
+                _ if app.ai() != now => is_busy = true,
                 Ok(busy) => {
                     app.set_ai_error("");
-                    wait_until = None;
-                    if busy {
-                        continue;
-                    }
+                    *wait_until = None;
+                    is_busy |= busy;
                 }
                 Err(error) => {
                     // everything else keeps working without it
                     eprintln!("❌ ERROR: ai: {error}. trying again in 10 minutes");
                     app.set_ai_error(&error);
-                    wait_until = Some(Instant::now() + RETRY_AFTER);
+                    *wait_until = Some(Instant::now() + RETRY_AFTER);
                 }
             }
         }
-        thread::sleep(Duration::from_secs(15));
+        if !is_busy {
+            thread::sleep(Duration::from_secs(15));
+        }
     }
 }
 

@@ -15,6 +15,7 @@ asks for a code from microsoft authenticator on top of the tailscale login.
 - a code works once, within one 30-second step either side
 - 5 wrong codes in a row start a 15 minute wait, which doubles up to a day
 - sessions end after 1 idle hour or 12 hours, and belong to one login
+- a separate space sets up its own authenticator in the browser, see `family-spaces.md`
 
 ## Constraints & decisions
 - codes, not passkeys: microsoft authenticator seems to keep passkeys only for microsoft

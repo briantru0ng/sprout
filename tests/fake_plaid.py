@@ -38,6 +38,9 @@ class FakePlaid:
         self.requests: list[tuple[str, dict[str, Any]]] = []
         self.shift_once = False
         self.ready = True
+        # each plaid account that exists, and which one linked each bank
+        self.keys = {"test-client": "test-secret"}
+        self.linked: dict[str, str] = {}
 
     def add(self, item: str, *, added: list[Any] = [], modified: list[Any] = [], removed: list[str] = []) -> None:
         """queues one page of changes."""
@@ -47,14 +50,19 @@ class FakePlaid:
     def answer(self, path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         """what plaid would say."""
         self.requests.append((path, body))
-        if (body.get("client_id"), body.get("secret")) != ("test-client", "test-secret"):
+        client = str(body.get("client_id"))
+        if client not in self.keys or self.keys[client] != body.get("secret"):
             return 400, {"error_code": "INVALID_API_KEYS", "error_message": "bad keys"}
         if path == "/link/token/create":
             return 200, {"link_token": f"link-{len(self.requests)}"}
         if path == "/item/public_token/exchange":
             item = body["public_token"].removeprefix("public-")
+            self.linked[item] = client
             return 200, {"item_id": item, "access_token": f"access-{item}"}
         item = body["access_token"].removeprefix("access-")
+        # a token works only with the account that made it
+        if self.linked.get(item, client) != client:
+            return 400, {"error_code": "INVALID_ACCESS_TOKEN", "error_message": "wrong plaid account"}
         if item in self.errors:
             return 400, {"error_code": self.errors[item], "error_message": "the bank said no"}
         if path == "/accounts/get":

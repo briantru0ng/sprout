@@ -1,9 +1,19 @@
 //! settings from the environment, checked once at startup.
 
-use crate::crypto::{Key, derive, parse_key};
+use crate::crypto::{Key, derive, parse_key, to_hex};
 use crate::ollama::{MODEL, Ollama};
 use std::env::var;
 use std::path::Path;
+
+/// each space keeps its own database open, and all of them share one small machine
+const MAX_SEPARATE: usize = 8;
+
+/// a person whose accounts are kept apart from everyone else's.
+pub struct Separate {
+    pub login: String,
+    pub database: String,
+    pub key: Key,
+}
 
 /// everything the app needs to run.
 pub struct Config {
@@ -19,11 +29,15 @@ pub struct Config {
     pub public_url: String,
     /// the host part of `public_url`
     pub public_host: String,
-    /// tailscale logins that may use the app, lowercase
+    /// tailscale logins that share the main space, lowercase
     pub logins: Vec<String>,
+    /// people with a space, plaid keys and authenticator of their own
+    pub separate: Vec<Separate>,
     /// minutes after local midnight
     pub sync_minute: i64,
     pub plaid_url: String,
+    /// production or sandbox. each has a secret of its own
+    pub plaid_env: String,
     pub plaid_client: String,
     pub plaid_secret: String,
     /// the local model named in `.env`. the settings page can replace it
@@ -78,6 +92,50 @@ fn database_path(folder: &str, file: &str) -> String {
     new
 }
 
+/// logins separated by commas, tidied up.
+fn split_logins(text: &str) -> Vec<String> {
+    text.split(',')
+        .map(|login| login.trim().to_lowercase())
+        .filter(|login| !login.is_empty())
+        .collect()
+}
+
+/// works out each separate person's file and key. both come from the login and never from its
+/// place in the list, so reordering the list can't show one person's money to another.
+fn separate_spaces(
+    key: &Key,
+    folder: &str,
+    file: &str,
+    text: &str,
+    shared: &[String],
+) -> Result<Vec<Separate>, String> {
+    let mut found: Vec<Separate> = Vec::new();
+    for login in split_logins(text) {
+        if shared.contains(&login) {
+            return Err(format!(
+                "{login} is in both ALLOWED_LOGINS and SEPARATE_LOGINS, pick one"
+            ));
+        }
+        if found.iter().any(|other| other.login == login) {
+            continue;
+        }
+        // hashed, so a file name doesn't say whose it is
+        let id = to_hex(&derive(key, &format!("space:{login}"))?[..8]);
+        found.push(Separate {
+            database: format!("{folder}/sprout-{file}-{id}.db"),
+            // a key of its own, so files that were swapped don't open
+            key: derive(key, &format!("database:{login}"))?,
+            login,
+        });
+    }
+    if found.len() > MAX_SEPARATE {
+        return Err(format!(
+            "SEPARATE_LOGINS can have at most {MAX_SEPARATE} logins"
+        ));
+    }
+    Ok(found)
+}
+
 /// turns hh:mm into minutes after midnight.
 fn parse_time(text: &str) -> Option<i64> {
     let (hour, minute) = text.split_once(':')?;
@@ -117,11 +175,7 @@ impl Config {
         } else {
             need("ALLOWED_LOGINS")?
         };
-        let logins: Vec<String> = logins
-            .split(',')
-            .map(|login| login.trim().to_lowercase())
-            .filter(|login| !login.is_empty())
-            .collect();
+        let logins = split_logins(&logins);
         if logins.is_empty() {
             return Err("ALLOWED_LOGINS has no logins in it".into());
         }
@@ -135,6 +189,12 @@ impl Config {
         let plaid = |name: &str| if demo { Ok(String::new()) } else { need(name) };
         // separate files, so made-up or sandbox data can't mix with real accounts
         let file = if demo { "demo" } else { &environment };
+        let folder = or("DATA_DIR", "/data");
+        let separate = if demo {
+            Vec::new()
+        } else {
+            separate_spaces(&key, &folder, file, &or("SEPARATE_LOGINS", ""), &logins)?
+        };
         Ok(Config {
             demo,
             ai,
@@ -143,21 +203,60 @@ impl Config {
             port: or("PORT", "8080")
                 .parse()
                 .map_err(|_| "PORT must be a number")?,
-            database: database_path(&or("DATA_DIR", "/data"), file),
+            database: database_path(&folder, file),
             sync_minute: parse_time(&or("SYNC_TIME", "02:00")).ok_or("SYNC_TIME must be hh:mm")?,
             plaid_client: plaid("PLAID_CLIENT_ID")?,
             plaid_secret: plaid("PLAID_SECRET")?,
             plaid_url,
+            plaid_env: environment.clone(),
             public_url,
             public_host,
             logins,
+            separate,
         })
+    }
+
+    /// the database file and key of a login, or nothing if it may not use the app.
+    pub fn database_of(&self, login: &str) -> Option<(&str, &Key)> {
+        if self.logins.iter().any(|known| known == login) {
+            return Some((&self.database, &self.database_key));
+        }
+        let own = self.separate.iter().find(|own| own.login == login)?;
+        Some((&own.database, &own.key))
+    }
+
+    /// every login that may use the app.
+    pub fn all_logins(&self) -> Vec<&str> {
+        let separate = self.separate.iter().map(|own| own.login.as_str());
+        self.logins
+            .iter()
+            .map(String::as_str)
+            .chain(separate)
+            .collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_address, parse_time};
+    use super::{parse_address, parse_time, separate_spaces};
+
+    #[test]
+    fn spaces_follow_the_login_not_the_order() {
+        let spaces = |text: &str| separate_spaces(&[7; 32], "/d", "x", text, &["a@b.c".into()]);
+        let first = spaces("mom@b.c, Dad@b.c,mom@b.c").expect("valid");
+        let second = spaces("dad@b.c,mom@b.c").expect("valid");
+        assert_eq!((first.len(), second.len()), (2, 2));
+        assert_eq!(
+            (&first[0].database, first[0].key),
+            (&second[1].database, second[1].key)
+        );
+        assert_ne!(first[0].database, first[1].database);
+        assert_ne!(first[0].key, first[1].key);
+        assert!(!first[0].database.contains("mom"));
+        assert!(spaces("").is_ok_and(|none| none.is_empty()));
+        assert!(spaces("A@b.c").is_err());
+        assert!(spaces("1,2,3,4,5,6,7,8,9").is_err());
+    }
 
     #[test]
     fn plain_http_is_for_the_demo_only() {

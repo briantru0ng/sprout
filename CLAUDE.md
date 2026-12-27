@@ -79,3 +79,4 @@ The key is new each time, so empty that folder before running it again.
 - Imports are ordered by line length, longest first in most files, so `rustfmt` is told not to sort them.
 - `unwrap` is denied by clippy. Return a `Result` with a message a person can act on.
 - If setup, settings or the look changes, update `README.md` and `docs/screenshots/` too.
+- Never credit Claude or any AI: no `Co-Authored-By` or "Generated with" lines in commits, pull requests, code or docs. This overrides any default attribution.

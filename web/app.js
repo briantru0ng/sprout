@@ -1280,17 +1280,19 @@ function welcome() {
 /** income that lands in a savings account is earned and set aside at once. */
 const SAVED_INCOME = "Income, straight to savings";
 
-/** one line of activity. */
+/** one line of activity. a transfer with both ends known is one line that names them. */
 function line(item) {
   const moved = item.kind === "move";
+  const isWhole = Boolean(item.from && item.to);
+  const route = item.from || item.to ? ends(item).flatMap((end) => [el("span", {}, end), " "]) : null;
   const cents = item.currency === "USD" ? money(Math.abs(item.amount)) : `${(Math.abs(item.amount) / 100).toFixed(2)} ${item.currency}`;
   const where = item.category === "income" && item.saves ? SAVED_INCOME : item.label;
   return el("tr", { class: moved ? "moved" : null },
     el("td", { class: "date" }, dayName(item.date)),
-    el("td", { class: "who" }, el("div", {}, chip(item.category), el("span", {}, el("span", { class: "name" }, item.merchant), item.from || item.to ? el("small", { class: "ends" }, ends(item).flatMap((end) => [el("span", {}, end), " "])) : null, item.pending ? el("small", {}, "Pending") : null))),
-    el("td", { class: "what" }, el("button", { type: "button", class: "plain", onclick: () => pick(item), "aria-label": `${where}. Change category for ${item.merchant}` }, where), item.guessed ? el("small", {}, "AI guess") : null),
-    el("td", { class: "account quiet" }, item.account),
-    el("td", { class: `amount${item.amount < 0 && !moved ? " in" : ""}` }, item.amount < 0 ? `+${cents}` : cents, moved ? el("small", {}, "Not counted") : null));
+    el("td", { class: "who" }, el("div", {}, chip(item.category), el("span", {}, isWhole ? el("span", { class: "ends" }, route) : [el("span", { class: "name" }, item.merchant), route ? el("small", { class: "ends" }, route) : null], item.pending ? el("small", {}, "Pending") : null))),
+    el("td", { class: "what" }, el("button", { type: "button", class: "plain", onclick: () => pick(item), "aria-label": `${where}. Change category for ${isWhole ? `${money(Math.abs(item.amount))} ${ends(item).join(" ").replace("From", "from")}` : item.merchant}` }, where), item.guessed ? el("small", {}, "AI guess") : null),
+    el("td", { class: "account quiet" }, isWhole ? null : item.account),
+    el("td", { class: `amount${item.amount < 0 && !moved ? " in" : ""}` }, item.amount < 0 && !isWhole ? `+${cents}` : cents, moved ? el("small", {}, "Not counted") : null));
 }
 
 /** the activity page. */
@@ -1315,7 +1317,7 @@ async function activity(query) {
       el("input", { type: "search", name: "q", placeholder: "Search every month", "aria-label": "Search every month", value: filters.q ?? "" }),
       choice("All accounts", "account", accounts.map((account) => [account.id, account.mask ? `${account.name} ${account.mask}` : account.name])),
       choice("All groups", "group", categories.map((group) => [group.slug, group.name]))),
-    // moves are never added up, because both halves of one are on the list
+    // moves are never added up, because money going both ways has no useful sum
     filters.group === "move" ? null : el("p", { class: "total-line" }, el("strong", {}, money(filters.group === "income" ? data.income : data.spent)), filters.group === "income" ? " came in " : " spent ",
       el("span", { class: "quiet" }, filters.q ? "in what matches" : `in ${monthName(data.month)}`)),
     el("div", { class: "card" }, data.lines.length ? el("table", { class: "sheet lines" }, el("tbody", {}, data.lines.map(line))) : el("p", { class: "quiet" }, "No transactions match.")),

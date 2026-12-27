@@ -1,6 +1,6 @@
 //! read-only questions the pages ask of the ledger.
 
-use crate::categories::{GROUPS, NOT_SPENDING, TO_SAVINGS, UNCATEGORIZED, doubtful_move, is_move};
+use crate::categories::{GROUPS, MOVE, NOT_SPENDING, TO_SAVINGS, UNCATEGORIZED, doubtful_move, is_move};
 use crate::date::{Day, format, month_start, parse, to_ymd};
 use crate::sqlite::{Db, Row, Val};
 use std::collections::HashMap;
@@ -473,7 +473,7 @@ const LINE: &str = "SELECT id, day, merchant, account, amount, pending, category
     account_id IN (SELECT id FROM savers) AS saves, account_id
     FROM ledger l";
 
-/// activity for a month, filtered by text, account or group.
+/// activity for a month, filtered by text, account or group. a matched transfer is one line, not two.
 pub fn activity(db: &Db, request: &Request, today: Day) -> Result<Json, String> {
     let from = chosen_month(request, today);
     let text = request.param("q").map(contains);
@@ -483,11 +483,16 @@ pub fn activity(db: &Db, request: &Request, today: Day) -> Result<Json, String> 
         .unwrap_or(0);
     offset = offset.clamp(0, 1_000_000);
     // a search looks through all history, since you rarely know the month
-    let filter = "WHERE (?1 IS NOT NULL OR (day >= ?2 AND day < ?3))
-        AND (?1 IS NULL OR merchant LIKE ?1 ESCAPE '\\')
-        AND (?4 IS NULL OR account_id = ?4)
-        AND (?5 IS NULL OR (?5 IN ('income', 'move') AND kind = ?5)
-            OR (kind = 'spend' AND (category = ?5 OR category LIKE ?5 || '.%')))";
+    let fits = |t: &str| {
+        format!(
+            "(?1 IS NOT NULL OR ({t}.day >= ?2 AND {t}.day < ?3))
+            AND (?1 IS NULL OR {t}.merchant LIKE ?1 ESCAPE '\\')
+            AND (?4 IS NULL OR {t}.account_id = ?4)
+            AND (?5 IS NULL OR (?5 IN ('income', 'move') AND {t}.kind = ?5)
+                OR ({t}.kind = 'spend' AND ({t}.category = ?5 OR {t}.category LIKE ?5 || '.%')))"
+        )
+    };
+    let filter = format!("WHERE {}", fits("l"));
     let mut values: Vec<Val> = vec![
         text.into(),
         from.into(),
@@ -497,11 +502,28 @@ pub fn activity(db: &Db, request: &Request, today: Day) -> Result<Json, String> 
     ];
     let sums = format!(
         "SELECT SUM(CASE WHEN kind = 'spend' THEN amount END),
-            -SUM(CASE WHEN kind = 'income' THEN amount END) FROM ledger {filter}"
+            -SUM(CASE WHEN kind = 'income' THEN amount END) FROM ledger l {filter}"
     );
     let sums = db.rows(&sums, &values)?;
     let (spent, income) = sums.first().map_or((0, 0), |row| (row.int(0), row.int(1)));
-    let sql = format!("{LINE} {filter} ORDER BY day DESC, id LIMIT ?6 OFFSET ?7");
+    // half of a transfer steps aside only when the other half is listed too, so a search or an
+    // account that finds one half still shows it. the half you filed speaks for both, then the one
+    // with the more exact name, then the one the money left
+    let rank =
+        |t: &str| format!("{t}.decided * 4 + ({t}.category <> '{MOVE}') * 2 + ({t}.amount > 0)");
+    let other = format!(
+        "SELECT 1 FROM transfers x JOIN ledger o
+            ON o.id = CASE WHEN x.out_id = l.id THEN x.in_id ELSE x.out_id END
+        WHERE x.status = 'matched' AND (x.out_id = l.id OR x.in_id = l.id)
+            AND {} > {} AND {}",
+        rank("o"),
+        rank("l"),
+        fits("o")
+    );
+    let sql = format!(
+        "{LINE} {filter} AND NOT (l.matched AND EXISTS ({other}))
+        ORDER BY day DESC, id LIMIT ?6 OFFSET ?7"
+    );
     // one extra row tells us whether there is another page
     values.extend([(PAGE + 1).into(), offset.into()]);
     let mut rows = db.rows(&sql, &values)?;

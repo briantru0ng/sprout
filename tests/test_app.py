@@ -183,8 +183,9 @@ def test_card_payment_counts_once(app: App) -> None:
     assert (home["cash"], home["owed"], home["net_worth"]) == (500010, 60055, 439955)
     assert home["review"] == []
     lines = {line["id"]: line for line in app.get("/api/activity")["lines"]}
-    assert (lines["pay-out"]["kind"], lines["pay-out"]["to"]["name"]) == ("move", "Visa")
-    assert lines["pay-in"]["from"]["name"] == "Checking"
+    assert set(lines) == {"pay-out", "food"}
+    out = lines["pay-out"]
+    assert (out["kind"], out["from"]["name"], out["to"]["name"]) == ("move", "Checking", "Visa")
 
 
 def test_same_amount_from_two_accounts_asks(app: App) -> None:

@@ -105,7 +105,7 @@ def test_income_and_moves_can_be_listed(app: App) -> None:
     app.plaid.add("checkingbank", added=[tx("pay", "chk", -900, 9, "Job", "INCOME_SALARY"), tx("s", "chk", 7, 9, "Shop", SHOP)])
     app.post("/api/sync", {})
     seen = {group: app.get(f"/api/activity?q=o&group={group}") for group in ["income", "move", "shopping"]}
-    assert {key: {line["id"] for line in data["lines"]} for key, data in seen.items()} == {"income": {"pay"}, "move": {"o", "i"}, "shopping": {"s"}}
+    assert {key: {line["id"] for line in data["lines"]} for key, data in seen.items()} == {"income": {"pay"}, "move": {"o"}, "shopping": {"s"}}
     assert seen["income"]["income"] == 90000
 
 
@@ -156,7 +156,7 @@ def test_a_match_survives_your_own_kind_of_move(app: App) -> None:
 
 
 def test_a_move_says_where_it_came_from_and_went(app: App) -> None:
-    """both halves name the same two accounts in the same order, and an unknown side stays unknown."""
+    """a matched transfer is one line naming both accounts, and an unknown side stays unknown."""
     card = "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT"
     app.plaid.add("checkingbank", added=[
         tx("pays", "chk", 80, 1, "Row pay", card), tx("alone", "chk", 70, 1, "Row wire", SHOP), tx("shop", "chk", 9, 1, "Row shop", SHOP)])
@@ -165,5 +165,20 @@ def test_a_move_says_where_it_came_from_and_went(app: App) -> None:
     file(app, "move", "alone")
     lines = {line["id"]: line for line in app.get("/api/activity?q=row")["lines"]}
     ends = {key: tuple(line[end] and line[end]["name"] for end in ("from", "to")) for key, line in lines.items()}
-    assert ends == {"pays": ("Checking", "Visa"), "paid": ("Checking", "Visa"), "alone": ("Checking", None), "shop": (None, None)}
-    assert lines["paid"]["from"]["bank"] != lines["paid"]["to"]["bank"]
+    assert ends == {"pays": ("Checking", "Visa"), "alone": ("Checking", None), "shop": (None, None)}
+    assert lines["pays"]["from"]["bank"] != lines["pays"]["to"]["bank"]
+    # what finds only one half still shows the transfer, with the same ends
+    for query in ["q=thanks", "account=visa"]:
+        [line] = app.get(f"/api/activity?{query}")["lines"]
+        assert (line["id"], line["from"]["name"], line["to"]["name"]) == ("paid", "Checking", "Visa")
+
+
+def test_one_line_keeps_the_name_you_gave_either_half(app: App) -> None:
+    """the half you filed speaks for both, and calling it spending brings both back."""
+    moved(app)
+    shown = lambda: [(line["id"], line["category"]) for line in app.get("/api/activity?group=move")["lines"] if line["id"] in "oi"]
+    assert shown() == [("o", "move")]
+    file(app, "move.savings", "i")
+    assert shown() == [("i", "move.savings")]
+    file(app, "food.coffee", "i")
+    assert {"o", "i"} <= {line["id"] for line in app.get("/api/activity")["lines"]}

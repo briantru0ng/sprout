@@ -27,6 +27,9 @@ decides what counts as spending, so paying a card from checking isn't counted tw
   `is_move` or `is_move_sql`, never against `move` alone
 - a line of activity filed as a move has `from` and `to`, each an account's name, digits and bank. the
   side nobody matched is null, and the page says "another account" instead of guessing
+- a matched pair is one line of activity: the amount, and from which account to which. a half steps aside only
+  when the other half fits the same month, search and account. the half you filed is the one shown, so its
+  name isn't lost. the dialog still has the bank's words, and the csv keeps both halves
 - the `transfers` group is the opposite: money sent to someone else, which is spending
 
 ## Constraints & decisions

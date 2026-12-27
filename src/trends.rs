@@ -2,10 +2,10 @@
 
 use crate::date::{Day, format, from_ymd, month_start, to_ymd};
 use crate::facts::{Span, group_totals, oldest_day};
-use crate::categories::GROUPS;
 use crate::json::{Json, obj};
 use std::collections::HashMap;
 use crate::sqlite::Db;
+use crate::own::Names;
 
 const MONTHS: i64 = 12;
 /// history starting this many days into a month or year still counts as all of it
@@ -55,13 +55,14 @@ fn years(db: &Db, oldest: Day, today: Day) -> Result<Json, String> {
         to: today + 1,
     };
     let now = group_totals(db, this_year)?;
-    let groups = GROUPS.iter().filter_map(|group| {
-        let of = |totals: &HashMap<String, i64>| totals.get(group.slug).copied().unwrap_or(0);
+    let names = Names::load(db)?;
+    let groups = names.spending().into_iter().filter_map(|(slug, name)| {
+        let of = |totals: &HashMap<String, i64>| totals.get(slug).copied().unwrap_or(0);
         let (now, before) = (of(&now), of(&before));
         (now != 0 || before != 0).then(|| {
             obj([
-                ("slug", group.slug.into()),
-                ("name", group.name.into()),
+                ("slug", slug.into()),
+                ("name", name.into()),
                 ("now", now.into()),
                 ("before", before.into()),
             ])

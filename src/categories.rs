@@ -159,6 +159,12 @@ pub fn is_income(slug: &str) -> bool {
     slug.split('.').next() == Some(INCOME)
 }
 
+/// true when a category is this group or category, or sits inside it.
+pub fn is_within(slug: &str, outer: &str) -> bool {
+    let rest = slug.strip_prefix(outer);
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
 /// true for a slug the app knows, so nothing else can be stored.
 pub fn is_known(slug: &str) -> bool {
     let is_move = MOVES.iter().any(|(known, _)| *known == slug);
@@ -270,7 +276,8 @@ pub fn doubtful_move(detailed: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        GROUPS, INCOME, MOVE, MOVES, UNCATEGORIZED, from_plaid, is_income, is_known, is_move, label,
+        GROUPS, INCOME, MOVE, MOVES, UNCATEGORIZED, from_plaid, is_income, is_known, is_move,
+        is_within, label,
     };
 
     /// every detailed category in plaid's v2 taxonomy, checked dec 2026.
@@ -317,5 +324,7 @@ mod tests {
         assert!(!is_move("transfers.people") && !is_income("incomes"));
         assert!(!is_known("food"));
         assert!(!is_known("food.nope"));
+        assert!(is_within("food.out", "food") && is_within("food.out", "food.out"));
+        assert!(!is_within("group12", "group1") && !is_within("food", "food.out"));
     }
 }

@@ -1,6 +1,8 @@
 // the pages. everything from a bank is added as text, never as html.
 
-import { chip, icon, tint } from "./icons.js";
+import { PICTURES, chip, icon, lookOf, pictureOf, setLooks, symbol, tint } from "./icons.js";
+import { board, card, editLayout } from "./layout.js";
+import { el, setProps, svg } from "./dom.js";
 
 const main = document.getElementById("main");
 const notice = document.getElementById("notice");
@@ -9,38 +11,18 @@ const limiter = document.getElementById("limit");
 const goaler = document.getElementById("goal");
 const namer = document.getElementById("own");
 const loaner = document.getElementById("loan");
+const holder = document.getElementById("held");
+const planner = document.getElementById("future");
+const eventer = document.getElementById("event");
 const exact = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const whole = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+const brief = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 1 });
 let categories = [];
 // bumped on every page change, so a slow answer can't overwrite a newer page
 let visit = 0;
 // just past the hour after which the server ends an idle session
 const IDLE = 61 * 60 * 1000;
 let idle;
-
-/** makes an element. props set attributes, or listeners when they start with "on". */
-function el(tag, props = {}, ...children) {
-  const node = document.createElement(tag);
-  setProps(node, props);
-  node.append(...children.flat(Infinity).filter((child) => child !== null && child !== undefined));
-  return node;
-}
-
-/** makes an svg element. */
-function svg(tag, props = {}, ...children) {
-  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  setProps(node, props);
-  node.append(...children);
-  return node;
-}
-
-/** applies attributes and listeners. */
-function setProps(node, props) {
-  for (const [name, value] of Object.entries(props)) {
-    if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
-    else if (value !== null && value !== undefined && value !== false) node.setAttribute(name, value === true ? "" : value);
-  }
-}
 
 /** cents as dollars and cents. */
 const money = (cents) => exact.format(cents / 100);
@@ -232,6 +214,12 @@ function signIn({ login, code, setup, missing }) {
   (login ? input : email).focus();
 }
 
+/** reads the categories, with the icons and colours you chose. */
+async function loadCategories() {
+  categories = await ask("/api/categories");
+  setLooks(categories);
+}
+
 /** takes every figure off the screen and asks for a code. */
 function lock({ login, enrolled, code, setup }) {
   visit += 1;
@@ -243,7 +231,7 @@ function lock({ login, enrolled, code, setup }) {
     dialog.returnValue = "";
     if (dialog.open) dialog.close();
     dialog.querySelector("form").reset();
-    for (const part of dialog.querySelectorAll("h2, p, select, #picker-merchant, #goal-accounts, #loan-parts, #loan-split")) part.replaceChildren();
+    for (const part of dialog.querySelectorAll("h2, p, select, #picker-merchant, #goal-accounts, #loan-parts, #loan-split, .look-editor")) part.replaceChildren();
   }
   counted(0);
   synced([]);
@@ -613,7 +601,7 @@ async function goals() {
   if (!data.goals.length) {
     return [heading("Goals", add), el("section", { class: "card" }, el("p", {}, "Say what you're saving for and how much of an account belongs to it. One savings account can be split between as many goals as you like."))];
   }
-  return [heading("Goals", add), goalCards(data)];
+  return [heading("Goals", add, editLayout()), board("goals", goalCards(data))];
 }
 
 /** a card for each account that holds goals. goals in several accounts share one card, so none shows twice. */
@@ -621,17 +609,17 @@ function goalCards(data) {
   const inOne = (account) => data.goals.filter((goal) => goal.parts.length === 1 && goal.parts[0].account === account.id);
   const spread = data.goals.filter((goal) => goal.parts.length > 1);
   const lost = data.goals.filter((goal) => !goal.parts.length);
-  const card = (picture, title, amount, detail, ...inside) => el("section", { class: "card" },
+  const box = (id, picture, title, amount, detail, ...inside) => card(id, title, 12, el("section", { class: "card" },
     el("div", { class: "card-head" }, el("h2", {}, icon(picture), title), amount === null ? null : el("strong", { class: "amount" }, money(amount))),
-    detail ? el("p", { class: "quiet" }, detail) : null, inside);
+    detail ? el("p", { class: "quiet" }, detail) : null, inside));
   const list = (goals) => el("ul", { class: "limits goals" }, goals.map((goal) => goalRow(data, goal)));
   return [
-    ...data.accounts.filter((account) => inOne(account).length).map((account) => card("wallet", place(account.name, account.mask), account.balance, `At ${account.bank}`,
+    ...data.accounts.filter((account) => inOne(account).length).map((account) => box(account.id, "wallet", place(account.name, account.mask), account.balance, `At ${account.bank}`,
       division(data, account),
       account.left < 0 ? el("p", { class: "alert" }, `Your goals have ${money(-account.left)} more than this account holds. Lower one of them.`) : null,
       list(inOne(account)))),
-    spread.length ? card("bank", "Across several accounts", null, null, list(spread)) : null,
-    lost.length ? card("alert", "No connected account", null, "The bank behind these is disconnected. Press Change to pick another account.", list(lost)) : null,
+    spread.length ? box("spread", "bank", "Across several accounts", null, null, list(spread)) : null,
+    lost.length ? box("lost", "alert", "No connected account", null, "The bank behind these is disconnected. Press Change to pick another account.", list(lost)) : null,
   ];
 }
 
@@ -721,7 +709,9 @@ function setGoal(data, goal) {
 
 /** headline figures, each in its own card. */
 function tiles(list) {
-  return el("dl", { class: "tiles" }, list.map(([picture, name, value, note, kind]) => el("div", { class: `card ${kind ?? ""}` },
+  // a name with a date in it would be a new card every day
+  const id = (name) => `figure:${name.replace(/ since .*/, "")}`;
+  return el("dl", { class: "tiles" }, list.map(([picture, name, value, note, kind]) => el("div", { class: `card ${kind ?? ""}`, "data-card": id(name), "data-name": name },
     el("dt", {}, icon(picture), name), el("dd", { class: "figure" }, value), note ? el("dd", { class: "quiet" }, note) : null)));
 }
 
@@ -744,18 +734,17 @@ async function home(query) {
   const change = data.net_worth_before === null ? "Change shows after a full month"
     : `${dollars(Math.abs(data.net_worth - data.net_worth_before))} ${data.net_worth < data.net_worth_before ? "down" : "up"} since the month began`;
   const saved = data.income - data.spent;
-  return [heading("Dashboard", months("home", data)), stillLoading(data),
-    tiles([
+  return [heading("Dashboard", months("home", data), editLayout()), stillLoading(data), board("home",
+    card("figures", "Figures", 12, tiles([
       ["growth", "Net worth", money(data.net_worth), change],
       ["wallet", "Cash after cards", money(data.cash - data.owed), "In the bank, less what cards are owed"],
       ["moneyin", "Came in", money(data.income), monthName(data.month), "in"],
       ["moneyout", "Spent", money(data.spent), `${dollars(Math.abs(saved))} ${saved < 0 ? "more" : "less"} than came in`],
-    ]),
-    el("div", { class: "home" },
-      el("div", {}, el("div", { class: "card" }, el("h2", { class: "statement" }, statement(data)), chart(data)), spending(data)),
-      el("div", {},
-        worthKnowing(data.insights),
-        sheet("Cash after cards", [["In the bank", data.cash], ["Owed on cards", -data.owed]], ["Left over", data.cash - data.owed])))];
+    ])),
+    card("month", "Spending this month", 8, el("div", { class: "card" }, el("h2", { class: "statement" }, statement(data)), chart(data))),
+    card("groups", "Where it went", 8, spending(data)),
+    card("facts", "Worth knowing", 4, worthKnowing(data.insights)),
+    card("cash", "Cash after cards", 4, sheet("Cash after cards", [["In the bank", data.cash], ["Owed on cards", -data.owed]], ["Left over", data.cash - data.owed])))];
 }
 
 /** the cash flow page: where the month's money came from and went. */
@@ -763,14 +752,16 @@ async function flow(query) {
   const [data, trends] = await Promise.all([month(query), ask("/api/trends")]);
   if (!data) return welcome();
   const saved = data.income - data.spent;
-  return [heading("Cash flow", months("flow", data)), stillLoading(data),
-    tiles([
+  return [heading("Cash flow", months("flow", data), editLayout()), stillLoading(data), board("flow",
+    card("figures", "Figures", 12, tiles([
       ["moneyin", "Total income", money(data.income), null, "in"],
       ["moneyout", "Total spending", money(data.spent)],
       ["wallet", "Net income", money(saved)],
       ["piggy", "Savings rate", data.income > 0 ? `${((saved / data.income) * 100).toFixed(1)}%` : "–", data.income > 0 ? null : "Needs income to compare with"],
-    ]),
-    flowChart(data), savings(data), groups(data, "Spending by group"), history(trends.months), yearly(trends.years)];
+    ])),
+    card("flow", "Where the money went", 12, flowChart(data)), card("savings", "Set aside in savings", 12, savings(data)),
+    card("groups", "Spending by group", 12, groups(data, "Spending by group")), card("months", "Month by month", 12, history(trends.months)),
+    card("years", "Compared with last year", 12, yearly(trends.years)))];
 }
 
 /** cents that went into savings this month, less what came back out. */
@@ -886,7 +877,7 @@ function percent(part, all) {
 async function worth(query) {
   const data = await ask(`/api/worth?${query}`);
   synced(data.banks);
-  if (!data.banks.length) return welcome();
+  if (!data.banks.length && !data.accounts.length) return welcome();
   if (!data.accounts.length) return [heading("Net worth"), el("p", { class: "quiet" }, "No balances yet. They arrive with the first sync.")];
   const [view, range] = [data.view ?? "", query.get("range") ?? ""];
   const go = (name, changes, chosen) => el("a", { href: link("worth", { view, range, ...changes }), "aria-current": chosen ? "true" : null }, name);
@@ -903,13 +894,14 @@ async function worth(query) {
     ["repeat", isNew ? "Change" : `Change since ${since}`, isNew ? "–" : `${change < 0 ? "−" : "+"}${money(Math.abs(change))}`,
       isNew ? "Shows from tomorrow" : first.total > 0 ? `${((change / first.total) * 100).toFixed(1)}%` : null],
     ["bank", "Accounts", String(data.accounts.length), banks.length === 1 ? `At ${banks[0]}` : `At ${banks.length} banks`]];
-  return [heading("Net worth"),
+  return [heading("Net worth", editLayout()),
     el("div", { class: "filters" },
       data.kinds.length > 1 ? switcher("Kind of account", [go("Everything", { view: "" }, !view), ...data.kinds.map((kind) => go(kind.name, { view: kind.slug }, kind.slug === view))]) : null,
       // a range means nothing until there are two days to compare
       isNew ? null : switcher("How far back", [["3m", "3 months"], ["", "1 year"], ["all", "All"]].map(([value, words]) => go(words, { range: value }, value === range)))),
-    tiles(view ? alone() : together()),
-    worthLine(data, name, isNew), makeup(data, view), holdings(data, since, isNew)];
+    // one kind has other figures than the whole, so it keeps its own layout
+    board(view ? "worth-kind" : "worth", card("figures", "Figures", 12, tiles(view ? alone() : together())),
+      card("line", "Over time", 12, worthLine(data, name, isNew)), card("makeup", "What it's made of", 12, makeup(data, view)), card("accounts", "Accounts", 12, holdings(data, since, isNew)))];
 }
 
 /** the total over time. redrawn at its real size. */
@@ -931,11 +923,13 @@ function worthLine(data, name, isNew) {
     el("p", { class: "quiet" }, "Changes include money you moved in or out, not only what the market did."));
 }
 
-/** draws the line, its axis and the hover readout. */
-function drawWorth(box, days, name, width) {
+/** draws the line, its axis and the hover readout. the forecast adds more: a band between `low` and `high`, the
+ * lines of `others`, numbered `marks`, and its own words for a date in `says`. */
+function drawWorth(box, days, name, width, more = null) {
   const [height, left, right, base] = [220, 76, 12, 192];
   const totals = days.map((day) => day.total);
-  const [low, high] = [Math.min(...totals), Math.max(...totals)];
+  const seen = more ? [totals, more.low, more.high, ...more.others.map((other) => other.totals)].flat() : totals;
+  const [low, high] = [Math.min(...seen), Math.max(...seen)];
   // the axis hugs the line instead of starting at zero, or a normal month would look flat
   const rough = Math.max((high - low) / 3, 100);
   const size = 10 ** Math.floor(Math.log10(rough));
@@ -950,20 +944,38 @@ function drawWorth(box, days, name, width) {
   const dated = (date) => isLong ? toDate(date).toLocaleDateString("en-US", { month: "short", year: "numeric" }) : dayName(date);
   const marks = [...new Set([0, Math.round(last / 2), last])];
   const cross = svg("line", { class: "cross", y1: 12, y2: base, visibility: "hidden" });
-  const label = `${name} went from ${money(totals[0])} on ${dayName(days[0].date)} to ${money(totals[last])} on ${dayName(days[last].date)}.`;
+  const label = more ? `${name}: from ${dollars(totals[0])} today to ${dollars(totals[last])} at the end of ${more.says(days[last].date)}.`
+    : `${name} went from ${money(totals[0])} on ${dayName(days[0].date)} to ${money(totals[last])} on ${dayName(days[last].date)}.`;
+  const path = (list) => list.map((cents, at) => `${at ? "L" : "M"}${x(at).toFixed(1)} ${y(cents).toFixed(1)}`).join("");
+  const extras = () => {
+    const back = more.low.map((cents, at) => `L${x(at).toFixed(1)} ${y(cents).toFixed(1)}`).reverse().join("");
+    const placed = [];
+    return [svg("path", { class: "under", d: `${path(more.high)}${back}Z` }), ...more.others.map((other) => svg("path", { class: `before ${other.kind}`, d: path(other.totals) })),
+      ...more.marks.flatMap(({ at, number }) => {
+        // a year's point is its end, and an event counts from its start. ones too close together sit under each other
+        let row = 0;
+        while (placed.some((other) => other.row === row && x(at) - other.x < 20)) row += 1;
+        placed.push({ row, x: x(at) });
+        const spot = 20 + row * 20;
+        return [svg("line", { class: "event", x1: x(at - 1), x2: x(at - 1), y1: spot, y2: base }), svg("circle", { class: "badge", cx: x(at - 1), cy: spot, r: 9 }), svg("text", { class: "badge", x: x(at - 1), y: spot + 4, "text-anchor": "middle" }, String(number))];
+      })];
+  };
   const picture = svg("svg", { width, height, role: "img", "aria-label": label },
     ...ticks.flatMap((tick) => [
       svg("line", { class: "grid", x1: left, x2: width - right, y1: y(tick), y2: y(tick) }),
-      svg("text", { x: left - 8, y: y(tick) + 4, "text-anchor": "end" }, dollars(tick)),
+      svg("text", { x: left - 8, y: y(tick) + 4, "text-anchor": "end" }, more ? brief.format(tick / 100) : dollars(tick)),
     ]),
-    ...marks.map((at) => svg("text", { x: x(at), y: height - 4, "text-anchor": at === last ? "end" : at ? "middle" : "start" }, dated(days[at].date))),
-    cross, svg("path", { class: "now", d: totals.map((cents, at) => `${at ? "L" : "M"}${x(at).toFixed(1)} ${y(cents).toFixed(1)}`).join("") }),
+    ...(more ? extras() : []),
+    ...marks.map((at) => svg("text", { x: x(at), y: height - 4, "text-anchor": at === last ? "end" : at ? "middle" : "start" }, more ? days[at].date.slice(0, 4) : dated(days[at].date))),
+    cross, svg("path", { class: "now", d: path(totals) }),
     svg("circle", { class: "dot", cx: x(last), cy: y(totals[last]), r: 5 }));
   const tip = el("div", { class: "tip", hidden: true });
   const point = (event) => {
     const spot = event.clientX - picture.getBoundingClientRect().left;
     const at = Math.min(last, Math.max(0, Math.round(((spot - left) / (width - left - right)) * last)));
-    tip.textContent = `${toDate(days[at].date).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}: ${money(totals[at])}`;
+    const events = more?.marks.filter((mark) => mark.at === at).map((mark) => mark.name).join(", ");
+    tip.textContent = more ? `${at ? more.says(days[at].date) : "Today"}: ${dollars(totals[at])}${events ? ` (${events})` : ""}`
+      : `${toDate(days[at].date).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}: ${money(totals[at])}`;
     tip.hidden = false;
     setProps(cross, { x1: x(at), x2: x(at), visibility: "visible" });
     tip.style.left = `${Math.min(Math.max(0, x(at) - tip.offsetWidth / 2), Math.max(0, width - tip.offsetWidth))}px`;
@@ -1054,7 +1066,8 @@ function pie(list, all, name) {
   // a spending group brings its own colour, and the other parts are numbered
   const look = (part) => part.slug ? tint(part.slug) : `part-${part.tint}`;
   // colour order, not size order, because the colours were checked against their neighbours
-  const order = (part) => part.slug ? RING.indexOf(part.slug) : part.tint === "rest" ? TINTS + 1 : part.tint;
+  // groups you added have no checked place, so they go just before the uncategorized
+  const order = (part) => part.slug ? RING.includes(part.slug) ? RING.indexOf(part.slug) : RING.length - 1.5 : part.tint === "rest" ? TINTS + 1 : part.tint;
   const slices = list.filter((part) => part.value > 0).sort((a, b) => order(a) - order(b));
   const at = (turn, far) => `${(size / 2 + far * Math.sin(turn * 2 * Math.PI)).toFixed(2)} ${(size / 2 - far * Math.cos(turn * 2 * Math.PI)).toFixed(2)}`;
   const arc = (far, from, to, sweep) => `A${far} ${far} 0 ${Math.abs(to - from) > 0.5 ? 1 : 0} ${sweep} ${at(to, far)}`;
@@ -1102,7 +1115,286 @@ function holdings(data, since, isNew) {
         el("th", { scope: "row" }, el("div", {}, icon(KIND_ICONS[account.kind]), el("span", {}, accountName(account), el("small", { class: "quiet" }, [account.bank, account.subtype].filter(Boolean).join(", "))))),
         isNew ? null : el("td", { class: "quiet" }, moved(account.balance - account.before)),
         el("td", {}, `${money(account.balance)}${account.kind === "owed" ? " owed" : ""}`))))),
-    el("p", { class: "quiet" }, "Sorted into kinds by the type your bank reports and by the account's name."));
+    el("p", { class: "quiet" }, "Sorted into kinds by the type your bank reports, or the one you chose, and by the account's name."));
+}
+
+/** the plan being looked at. it stays while you visit another page. */
+let planShown = "";
+/** what an event is called until you name it, and the words for its kind. */
+const EVENTS = { work: ["Stop working", "Stop or cut back work"], yearly: ["Yearly amount", "Money in or out every year"], once: ["One-time amount", "Money in or out once"], home: ["Buy a home", "Buy a home"] };
+/** the settings of a plan that are a percent, kept in thousandths. */
+const RATES = [["growth", 15], ["cash_growth", 15], ["home_growth", 15], ["inflation", 10], ["loan_rate", 20], ["tax", 50]];
+
+/** the forecast page: where things could go, and which accounts that counts. */
+async function forecast(query) {
+  const data = await ask("/api/forecast");
+  synced(data.banks);
+  if (!data.banks.length && !data.accounts.length) return welcome();
+  if (query.get("plan")) planShown = query.get("plan");
+  const plan = data.plans.find((one) => String(one.id) === planShown) ?? data.plans[0];
+  const isAccounts = query.get("tab") === "accounts";
+  const tab = (name, value, chosen) => el("a", { href: link("forecast", { tab: value }), "aria-current": chosen ? "true" : null }, name);
+  const tabs = el("div", { class: "filters" }, switcher("Forecast or accounts", [tab("Forecast", "", !isAccounts), tab("Accounts", "accounts", isAccounts)]));
+  if (isAccounts) return [heading("Forecast"), tabs, counting(data)];
+  if (!data.accounts.some((account) => account.on)) {
+    return [heading("Forecast"), tabs, el("section", { class: "card" }, el("p", {}, "No account is counted, so there is nothing to forecast."),
+      el("p", {}, el("a", { href: link("forecast", { tab: "accounts" }) }, "Choose accounts")))];
+  }
+  const settings = el("button", { type: "button", class: "button", onclick: () => setPlan(data, plan) }, icon("sliders"), "Plan settings");
+  return [heading("Forecast", settings, editLayout()), tabs, board("forecast",
+    card("figures", "Figures", 12, tiles(outlook(data, plan))),
+    card("line", "Net worth from here", 12, futureLine(data, plan)),
+    card("events", "What changes", 6, eventList(data, plan)),
+    card("plans", "Your plans", 6, planList(data, plan)),
+    card("years", "Year by year", 12, yearTable(data, plan)),
+    card("basis", "What this is based on", 12, basis(data, plan)))];
+}
+
+/** a year, with your age in it when that is known. */
+const atAge = (data, year) => data.born === null ? String(year) : `${year}, age ${year - data.born}`;
+
+/** a plan's events with the number each has on the chart. ones from past years change nothing and have none. */
+function numbered(plan) {
+  let count = 0;
+  return plan.events.map((event) => ({ event, number: event.past ? null : count += 1 }));
+}
+
+/** the headline figures of a plan. */
+function outlook(data, plan) {
+  const last = plan.years.at(-1);
+  let left = 100;
+  const stop = plan.events.find((event) => {
+    if (event.kind === "work" && event.until === null && !event.past) left -= event.share;
+    return left <= 0;
+  });
+  // the year before the first one without pay
+  const before = stop && (plan.years.find((one) => one.year === stop.start - 1)?.total ?? data.total);
+  return [["growth", "Net worth today", money(data.total), data.accounts.every((one) => one.on) ? "Every account" : "Only the accounts you count"],
+    ...(stop && stop.start <= last.year ? [["calendar", "When work stops", dollars(before), atAge(data, stop.start)]] : []),
+    ["target", "At the end", dollars(last.total), atAge(data, last.year)],
+    plan.runs_out === null ? ["shield", "Does the money last?", "Yes", `Through ${last.year}`] : ["alert", "Does the money last?", "No", `Runs out in ${atAge(data, plan.runs_out)}`]];
+}
+
+/** the plan as a line, with the lower and higher one around it and the other plans behind. */
+function futureLine(data, plan) {
+  const box = el("div", { class: "chart" });
+  const days = [{ date: data.today, total: data.total }, ...plan.years.map(({ year, total }) => ({ date: `${year}-12-31`, total }))];
+  const others = data.plans.filter((one) => one !== plan).map((one, at) => ({ name: one.name, kind: `other-${at + 1}`, totals: [data.total, ...one.years.map(({ total }) => total)].slice(0, days.length) }));
+  const marks = numbered(plan).filter(({ event, number }) => number && event.start <= plan.years.at(-1).year)
+    .map(({ event, number }) => ({ at: event.start - plan.years[0].year + 1, number, name: event.name }));
+  let drawn = 0;
+  new ResizeObserver(([entry]) => {
+    const width = Math.round(entry.contentRect.width);
+    if (!width || width === drawn) return;
+    drawn = width;
+    drawWorth(box, days, plan.name, width, { low: [data.total, ...plan.low], high: [data.total, ...plan.high], others, marks, says: (date) => atAge(data, Number(date.slice(0, 4))) });
+  }).observe(box);
+  return el("section", { class: "card" }, el("h2", {}, icon("growth"), "Net worth from here"), box,
+    el("div", { class: "key quiet" }, el("span", {}, plan.name), others.map(({ name, kind }) => el("span", { class: kind }, name))),
+    el("p", { class: "quiet" }, `In today's dollars. The shaded part is growth 2 points a year lower or higher than your ${plan.growth / 1000}%. This is an estimate, not a promise.`));
+}
+
+/** what an event does, in words. */
+function eventWords(data, event) {
+  const span = event.kind === "once" || event.kind === "home" ? `In ${atAge(data, event.start)}`
+    : event.until === null ? `From ${atAge(data, event.start)}` : `From ${event.start} through ${event.until}`;
+  const does = {
+    work: () => event.share === 100 ? "all income stops" : `${event.share}% of income stops`,
+    yearly: () => `${dollars(Math.abs(event.amount))} a year ${event.amount < 0 ? "out" : "in"}`,
+    once: () => `${dollars(Math.abs(event.amount))} ${event.amount < 0 ? "out" : "in"}`,
+    home: () => event.down === event.amount ? `${dollars(event.amount)}, paid in full` : `${dollars(event.amount)}, ${dollars(event.down)} down and ${event.years} years at ${event.rate / 1000}%`,
+  }[event.kind]();
+  return `${span}: ${does}`;
+}
+
+/** what changes along the way, numbered like the chart. */
+function eventList(data, plan) {
+  const list = numbered(plan);
+  return el("section", { class: "card" }, el("div", { class: "card-head" }, el("h2", {}, icon("calendar"), "What changes"),
+    el("button", { type: "button", class: "button", onclick: () => setEvent(data, plan) }, icon("plus"), "Add an event")),
+  list.length ? el("ul", { class: "limits events" }, list.map(({ event, number }) => el("li", {}, el("span", { class: number ? "number" : "number off" }, number ?? "–"), el("div", {},
+    el("div", { class: "what" }, el("span", {}, event.name), el("button", { type: "button", class: "plain", onclick: () => setEvent(data, plan, event), "aria-label": `Change ${event.name}` }, "Change")),
+    el("small", { class: "quiet" }, event.past ? `Began in ${event.start}, so it's taken to be in your real figures already` : eventWords(data, event))))))
+    : el("p", { class: "quiet" }, "Nothing yet, so today's income and spending go on to the end. Add when you'll stop working, and then things like Social Security, a child or a home."));
+}
+
+/** the plans side by side. */
+function planList(data, plan) {
+  const saved = data.plans.filter((one) => one.id !== null);
+  const copy = () => act(async () => {
+    const { id } = await ask("/api/forecast", planBody(data, plan, { id: null, name: `${plan.name.slice(0, 35)} copy` }));
+    planShown = String(id);
+    location.hash = link("forecast", { plan: planShown });
+  });
+  return el("section", { class: "card" }, el("div", { class: "card-head" }, el("h2", {}, icon("list"), "Your plans"),
+    saved.length && saved.length < 4 ? el("button", { type: "button", class: "button", onclick: copy }, icon("plus"), "Copy this plan") : null),
+  el("div", { class: "wide" }, el("table", { class: "sheet columns" },
+    el("thead", {}, el("tr", {}, ["Plan", "At the end", "Money lasts"].map((name) => el("th", { scope: "col" }, name)))),
+    el("tbody", {}, data.plans.map((one) => el("tr", {},
+      el("th", { scope: "row" }, one === plan ? el("strong", {}, one.name) : el("a", { href: link("forecast", { plan: String(one.id) }) }, one.name)),
+      el("td", {}, dollars(one.years.at(-1).total)), el("td", {}, one.runs_out === null ? `Through ${one.years.at(-1).year}` : `Until ${one.runs_out}`)))))),
+  el("p", { class: "quiet" }, saved.length ? "To try something, copy a plan and change the copy." : "These are the usual settings. Your first change saves them as a plan, and then you can copy it to compare."));
+}
+
+/** every year in figures. columns with nothing in them are left out. */
+function yearTable(data, plan) {
+  const columns = [["came", "Came in"], ["went", "Went out"], ["cash", "Cash"], ["invest", "Investments"], ["retire", "Retirement"], ["health", "Health savings"], ["other", "Other"], ["home", "Home"], ["owed", "Owed"], ["total", "Net worth"]]
+    .filter(([key]) => key === "total" || plan.years.some((year) => year[key]));
+  return el("section", { class: "card" }, el("h2", {}, icon("list"), "Year by year"), el("details", { class: "figures" }, el("summary", {}, "Show the figures"),
+    el("div", { class: "wide" }, el("table", { class: "sheet columns" },
+      el("thead", {}, el("tr", {}, ["Year", ...columns.map(([, name]) => name)].map((name) => el("th", { scope: "col" }, name)))),
+      el("tbody", {}, plan.years.map((year) => el("tr", {}, el("th", { scope: "row" }, atAge(data, year.year)), columns.map(([key]) => el("td", {}, dollars(year[key]))))))))),
+  el("p", { class: "quiet" }, `Balances at each year's end, in today's dollars. ${plan.years[0].year} has only what is left of it.`));
+}
+
+/** everything the forecast takes for granted, so nothing about it is hidden. */
+function basis(data, plan) {
+  const { usual } = data;
+  const from = usual ? `Your last ${usual.months === 1 ? "full month" : `${usual.months} full months`} as a yearly rate` : "There isn't a full month of history yet";
+  const figure = (typed, found) => typed !== null ? [dollars(typed), "Typed by you"] : [usual ? dollars(found) : "–", from];
+  const rows = [["Income after tax", ...figure(plan.income, usual?.income)], ["Living costs", ...figure(plan.costs, usual?.costs)],
+    usual?.loans ? ["Loan payments", dollars(usual.loans), "A year, until each loan is paid off"] : null,
+    ["From pay straight to retirement", dollars(plan.paycheck), "A year. Banks can't see this, so add it in Plan settings"],
+    ["Growth", `${plan.growth / 1000}%`, `A year on investments, retirement and health savings. Cash gets ${plan.cash_growth / 1000}%`],
+    ["Inflation", `${plan.inflation / 1000}%`, "A year on income, costs and events. Loan payments stay the same"],
+    ["Tax on retirement money", `${plan.tax / 1000}%`, "Taken when it is used. No brackets or early-withdrawal penalties"]].filter(Boolean);
+  return el("section", { class: "card" }, el("h2", {}, icon("question"), "What this is based on"),
+    usual ? null : el("p", { class: "alert" }, "Type your yearly income and living costs in Plan settings until there is more history."),
+    usual?.unsorted > 0 && plan.income === null ? el("p", { class: "alert" }, `${dollars(usual.unsorted)} of deposits aren't sorted yet, so your income may be higher than this. `, el("a", { href: "#look" }, "Sort them")) : null,
+    data.stuck.length ? el("p", { class: "alert" }, `No payments seen for ${data.stuck.join(", ")}, so ${data.stuck.length === 1 ? "it stays" : "they stay"} the same size here.`) : null,
+    el("table", { class: "sheet holdings" }, el("tbody", {}, rows.map(([name, value, note]) => el("tr", {}, el("th", { scope: "row" }, el("div", {}, el("span", {}, name, el("small", { class: "quiet" }, note)))), el("td", {}, value))))),
+    el("p", { class: "quiet" }, `Money left over ${plan.keep === null ? "stays in cash" : `is invested once cash passes ${dollars(plan.keep)}`}. When there isn't enough, it comes from cash, then investments, other accounts, retirement and health savings. Cards are taken to be paid in full.`));
+}
+
+/** the accounts tab: a tick for each account the forecast counts. each tick is saved right away. */
+function counting(data) {
+  const total = el("strong", { class: "amount" });
+  const boxes = new Map();
+  const add = () => { total.textContent = money(data.accounts.reduce((sum, one) => sum + (one.on ? one.kind === "owed" ? -one.balance : one.balance : 0), 0)); };
+  // one at a time, so an older answer can't undo a newer tick
+  let queue = Promise.resolve();
+  const save = (changed, on) => {
+    for (const one of changed) { one.on = on; boxes.get(one).checked = on; }
+    add();
+    queue = queue.then(() => ask("/api/forecast/accounts", { off: data.accounts.filter((one) => !one.on).map((one) => one.id) }))
+      .then(() => { notice.textContent = ""; }, async (error) => {
+        // the page goes back to what is really saved
+        await show();
+        if (!error.locked) notice.textContent = error.message;
+      });
+  };
+  const kinds = [["cash", "Cash"], ["retire", "Retirement"], ["invest", "Investments"], ["health", "Health savings"], ["other", "Other"], ["owed", "Owed"]];
+  const rows = (kind) => data.accounts.filter((one) => one.kind === kind).map((one) => {
+    const box = el("input", { type: "checkbox", checked: one.on, onchange: () => save([one], box.checked) });
+    boxes.set(one, box);
+    return el("li", {}, el("label", { class: "check" }, box, el("span", {}, accountName(one), el("small", { class: "quiet" }, one.bank))), el("span", { class: "amount" }, `${money(one.balance)}${kind === "owed" ? " owed" : ""}`));
+  });
+  add();
+  const lists = kinds.map(([kind, name]) => [kind, name, rows(kind)]).filter(([, , list]) => list.length);
+  return el("section", { class: "card counting" }, el("div", { class: "card-head" }, el("h2", {}, icon("bank"), "Accounts to forecast"), total),
+    el("p", { class: "quiet" }, "Untick what shouldn't count, like money you hold for someone else. This applies to every plan and changes nothing outside this page."),
+    el("div", { class: "buttons" }, el("button", { type: "button", onclick: () => save(data.accounts, true) }, "Count all"), el("button", { type: "button", onclick: () => save(data.accounts, false) }, "Count none")),
+    lists.map(([kind, name, list]) => [el("h3", {}, icon(KIND_ICONS[kind]), name), el("ul", { class: "counted" }, list)]),
+    el("p", { class: "quiet" }, "Income and living costs still cover the whole household. A loan you untick no longer counts as debt, but its payments still do."));
+}
+
+/** a plan the way the server takes it, with some of it changed. */
+function planBody(data, plan, changes = {}) {
+  const { id, name, growth, cash_growth, home_growth, inflation, loan_rate, tax, end_age, paycheck, income, costs, keep, events } = plan;
+  return { id, name, born: data.born, growth, cash_growth, home_growth, inflation, loan_rate, tax, end_age, paycheck, income, costs, keep, events, ...changes };
+}
+
+/** saves a plan and keeps looking at it. */
+const savePlan = (body) => act(async () => { planShown = String((await ask("/api/forecast", body)).id); });
+
+/** dollars typed into a box as cents, or null when it was left empty. */
+const typedCents = (input) => input.value === "" ? null : Math.round(input.valueAsNumber * 100);
+
+/** changes a plan's settings, or removes it. */
+function setPlan(data, plan) {
+  const part = (name) => document.getElementById(`future-${name}`);
+  part("title").textContent = plan.id === null ? "Set up your forecast" : "Plan settings";
+  part("name").value = plan.name;
+  part("born").value = data.born ?? "";
+  part("born").max = new Date().getFullYear();
+  part("end").value = plan.end_age;
+  for (const [name, most] of RATES) {
+    part(name).value = plan[name] / 1000;
+    part(name).max = most;
+  }
+  for (const name of ["income", "costs", "keep"]) part(name).value = plan[name] === null ? "" : plan[name] / 100;
+  part("paycheck").value = plan.paycheck / 100;
+  for (const name of ["income", "costs"]) part(name).placeholder = data.usual ? `${dollars(data.usual[name])}, from your accounts` : "Not known yet";
+  part("remove").hidden = plan.id === null;
+  planner.onclose = () => {
+    if (planner.returnValue === "remove" && confirm(`Remove ${plan.name} and its events?`)) act(() => ask("/api/forecast/remove", { id: plan.id }));
+    if (planner.returnValue !== "save") return;
+    const rates = Object.fromEntries(RATES.map(([name]) => [name, Math.round(part(name).valueAsNumber * 1000)]));
+    savePlan(planBody(data, plan, { name: part("name").value, born: part("born").value === "" ? null : part("born").valueAsNumber, end_age: part("end").valueAsNumber, ...rates,
+      paycheck: typedCents(part("paycheck")) ?? 0, income: typedCents(part("income")), costs: typedCents(part("costs")), keep: typedCents(part("keep")) }));
+  };
+  planner.returnValue = "";
+  planner.showModal();
+}
+
+/** adds an event to a plan, or changes one. */
+function setEvent(data, plan, event) {
+  const part = (name) => document.getElementById(`event-${name}`);
+  const thisYear = Number(data.today.slice(0, 4));
+  part("title").textContent = event ? event.name : "New event";
+  part("kind").replaceChildren(...Object.entries(EVENTS).map(([value, [, words]]) => el("option", { value }, words)));
+  part("kind").value = event?.kind ?? (plan.events.some((one) => one.kind === "work") ? "yearly" : "work");
+  part("name").value = event?.name ?? "";
+  // one that began already keeps its year
+  part("start").min = Math.min(thisYear, event?.start ?? thisYear);
+  part("start").max = part("until").max = thisYear + 80;
+  part("start").value = event?.start ?? thisYear + 1;
+  part("until").value = event?.until ?? "";
+  part("way").value = event?.amount > 0 ? "in" : "out";
+  part("amount").value = event?.amount ? Math.abs(event.amount) / 100 : "";
+  part("share").value = event?.share || 100;
+  part("down").value = event?.kind === "home" ? event.down / 100 : "";
+  part("rate").value = event?.kind === "home" ? event.rate / 1000 : 6.5;
+  part("years").value = event?.years || 30;
+  part("remove").hidden = !event;
+  const fit = () => {
+    const kind = part("kind").value;
+    // a hidden box must not hold up the form
+    for (const [box, kinds] of [["work", ["work"]], ["money", ["yearly", "once"]], ["home", ["home"]], ["last", ["work", "yearly"]], ["cost", ["yearly", "once", "home"]]]) {
+      const isUsed = kinds.includes(kind);
+      part(box).hidden = !isUsed;
+      for (const input of part(box).querySelectorAll("input, select")) input.disabled = !isUsed;
+    }
+    part("name").placeholder = EVENTS[kind][0];
+    part("cost-label").textContent = kind === "home" ? "Price, in dollars" : kind === "yearly" ? "Amount a year, in dollars" : "Amount, in dollars";
+    part("until").min = part("start").value;
+    part("down").max = part("amount").value;
+    const year = part("start").valueAsNumber;
+    const age = data.born !== null && year ? `You turn ${year - data.born} that year. ` : "";
+    part("detail").textContent = age + {
+      work: "Pay you get now stops from that year, and so does what goes from pay to retirement. For one of two earners, enter their share of the income. A last year makes it a break.",
+      yearly: "In today's dollars. For Social Security or a pension, choose money in. For a child, money out with a last year.",
+      once: "In today's dollars.",
+      home: "In today's dollars. The payment is added to your costs. If your rent ends, add that as yearly money in.",
+    }[kind];
+  };
+  for (const name of ["kind", "start", "amount"]) part(name).oninput = fit;
+  fit();
+  eventer.onclose = () => {
+    const rest = plan.events.filter((one) => one !== event);
+    if (eventer.returnValue === "remove") savePlan(planBody(data, plan, { events: rest }));
+    if (eventer.returnValue !== "save") return;
+    const kind = part("kind").value;
+    const [cents, isLasting] = [typedCents(part("amount")) ?? 0, ["work", "yearly"].includes(kind)];
+    savePlan(planBody(data, plan, { events: [...rest, {
+      kind, name: part("name").value.trim() || EVENTS[kind][0], start: part("start").valueAsNumber,
+      until: isLasting && part("until").value !== "" ? part("until").valueAsNumber : null,
+      amount: kind === "work" ? 0 : kind !== "home" && part("way").value === "out" ? -cents : cents,
+      share: part("share").valueAsNumber || 0, down: typedCents(part("down")) ?? 0, rate: Math.round(part("rate").valueAsNumber * 1000) || 0, years: part("years").valueAsNumber || 0,
+    }] }));
+  };
+  eventer.returnValue = "";
+  eventer.showModal();
 }
 
 /** the budget page: limits for each group, and the bills that come back. */
@@ -1110,33 +1402,38 @@ async function budget() {
   const data = await ask("/api/plan");
   synced(data.banks);
   if (!data.banks.length) return welcome();
-  return [heading("Budget", el("strong", {}, monthName(data.month))), stillLoading(data),
-    el("div", { class: "home" }, el("div", {}, limits(data.groups), ownCategories()), el("div", {}, bills(data.bills)))];
+  return [heading("Budget", el("strong", {}, monthName(data.month)), editLayout()), stillLoading(data), board("budget",
+    card("limits", "Monthly limits", 8, limits(data.groups)), card("own", "Your groups and categories", 8, ownCategories()),
+    card("bills", "Comes back every month", 4, bills(data.bills)))];
 }
 
 /** the groups as choices. */
 const groupOptions = () => categories.map((group) => el("option", { value: group.slug }, group.name));
 
-/** the categories you added, to rename or remove. */
+/** the groups and categories you added, to change or remove. */
 function ownCategories() {
-  const list = categories.flatMap((group) => group.subs.filter((sub) => sub.own !== null).map((sub) => ({ ...sub, group })));
-  const remove = (own) => {
-    if (confirm(`Remove ${own.name}? Anything filed there goes back to how it was sorted before.`)) change("/api/category/remove", { id: own.own });
-  };
-  return el("section", { class: "card" }, el("div", { class: "card-head" }, el("h2", {}, icon("tag"), "Your categories"),
-    el("button", { type: "button", onclick: () => nameCategory() }, "Add a category")),
-  list.length ? el("table", { class: "sheet" }, el("tbody", {}, list.map((own) => el("tr", {},
-    el("th", { scope: "row" }, el("div", {}, chip(own.slug), el("span", {}, own.name, el("small", { class: "quiet" }, ` in ${own.group.name}`)))),
-    el("td", {}, el("button", { type: "button", class: "plain", onclick: () => nameCategory(own), "aria-label": `Rename ${own.name}` }, "Rename"), "\u2003",
-      el("button", { type: "button", class: "plain", onclick: () => remove(own), "aria-label": `Remove ${own.name}` }, "Remove"))))))
-    : el("p", { class: "quiet" }, "For what doesn't fit the built-in ones. Each goes inside a group and counts the way that group does."));
+  const remove = (path, own, words) => { if (confirm(`Remove ${own.name}? ${words} goes back to how it was sorted before.`)) change(path, { id: own.own }); };
+  const row = (own, kind, detail, edit, away) => el("tr", { class: kind },
+    el("th", { scope: "row" }, el("div", {}, chip(own.slug), el("span", {}, own.name, el("small", { class: "quiet" }, detail)))),
+    el("td", {}, el("button", { type: "button", class: "plain", onclick: edit, "aria-label": `Change ${own.name}` }, "Change"), "\u2003",
+      el("button", { type: "button", class: "plain", onclick: away, "aria-label": `Remove ${own.name}` }, "Remove")));
+  const inside = (group) => group.subs.filter((sub) => sub.own !== null)
+    .map((sub) => row(sub, group.own === null ? null : "inside", ` in ${group.name}`, () => setOwn("category", sub, group), () => remove("/api/category/remove", sub, "Anything filed there")));
+  // each group you added comes with what is inside it, then what you added to the built-in ones
+  const heads = categories.filter((group) => group.own !== null).flatMap((group) => [
+    row(group, null, group.spending ? " Group, counts as spending" : " Group, counts as money in", () => setOwn("group", group), () => remove("/api/group/remove", group, "Its categories go too, and anything filed there")), inside(group)]);
+  const list = [...heads, ...categories.filter((group) => group.own === null).flatMap(inside)].flat();
+  return el("section", { class: "card" }, el("div", { class: "card-head" }, el("h2", {}, icon("tag"), "Your groups and categories"),
+    el("button", { type: "button", class: "button", onclick: () => setOwn("category") }, icon("plus"), "Add")),
+  list.length ? el("table", { class: "sheet" }, el("tbody", {}, list))
+    : el("p", { class: "quiet" }, "Add a category inside a group, like Amazon in Shopping, or a whole group beside Shopping and Bills. Each can have its own icon."));
 }
 
 /** changes the list of categories, then reads it again. */
 function change(path, body) {
   return act(async () => {
     await ask(path, body);
-    categories = await ask("/api/categories");
+    await loadCategories();
   });
 }
 
@@ -1149,16 +1446,88 @@ async function fileAs(ids, category, always, name) {
   }
 }
 
-/** asks for a new category, or a new name for one. */
-function nameCategory(own) {
-  const [name, group] = ["own-name", "own-group"].map((id) => document.getElementById(id));
-  document.getElementById("own-title").textContent = own ? `Rename ${own.name}` : "New category";
+/** the colours a group you added can have, by the name in the style sheet. */
+const COLORS = [["cyan", "Cyan"], ["brown", "Brown"], ["slate", "Slate"], ["home", "Teal"], ["food", "Orange"], ["transport", "Blue"], ["shopping", "Pink"], ["fun", "Violet"], ["health", "Red"], ["bills", "Gold"], ["transfers", "Purple"], ["other", "Olive"]];
+
+/** fills a part of a dialog with the icons to choose from, and colours for a group you added. returns what to save, or null when nothing changed. */
+function lookEditor(box, slug, hasColor = false) {
+  const before = slug ? lookOf(slug) : { icon: null, color: null };
+  // a colour that no other group you added has yet
+  const unused = COLORS.find(([color]) => !categories.some((group) => group.color === color))?.[0] ?? "cyan";
+  const now = { icon: before.icon, color: hasColor ? before.color ?? unused : null };
+  const preview = el("span", { class: "chip" });
+  const typed = el("input", { type: "text", autocomplete: "off", placeholder: "🐶 or AB", "aria-label": "An emoji or two letters", oninput: () => {
+    // some emoji are many characters long, so this counts what you see
+    const letters = [...new Intl.Segmenter().segment(typed.value.trim())].map(({ segment }) => segment);
+    now.icon = letters.length ? (/^[\x20-\x7e]+$/.test(letters.slice(0, 2).join("")) ? letters.slice(0, 2) : letters.slice(0, 1)).join("") : null;
+    draw();
+  } });
+  if (before.icon && !PICTURES.includes(before.icon)) typed.value = before.icon;
+  const button = (key, value, name, ...inside) => [value, el("button", { type: "button", "aria-label": name, title: name, onclick: () => {
+    now[key] = value;
+    if (key === "icon") typed.value = "";
+    draw();
+  } }, inside)];
+  const pictures = PICTURES.map((name) => button("icon", name, name, icon(name)));
+  const colors = hasColor ? COLORS.map(([color, name]) => button("color", color, name, el("span", { class: `swatch tint-${color}` }))) : [];
+  const usual = el("button", { type: "button", class: "plain", onclick: () => { now.icon = null; typed.value = ""; draw(); } }, "Use the usual icon");
+  const draw = () => {
+    for (const [value, node] of pictures) node.setAttribute("aria-pressed", String(value === now.icon));
+    for (const [value, node] of colors) node.setAttribute("aria-pressed", String(value === now.color));
+    const color = hasColor ? `tint-${now.color}` : slug ? tint(slug) : "";
+    preview.className = `chip ${color}`;
+    // a saved icon is left out here, or taking it away would still show it
+    preview.replaceChildren(symbol(now.icon ?? (slug && !before.icon ? pictureOf(slug) : "tag")));
+    usual.hidden = !now.icon;
+  };
+  draw();
+  box.replaceChildren(el("div", { class: "look-head" }, preview, el("span", {}, "Icon"), typed, usual),
+    el("div", { class: "pictures", role: "group", "aria-label": "Icons" }, pictures.map(([, node]) => node)),
+    hasColor ? el("div", { class: "pictures colors", role: "group", "aria-label": "Colors" }, colors.map(([, node]) => node)) : "");
+  return () => now.icon === before.icon && now.color === before.color ? null : { ...now };
+}
+
+/** saves a chosen icon, then reads them all again. */
+async function saveLook(slug, look) {
+  if (look) await ask("/api/look", { slug, ...look });
+  await loadCategories();
+}
+
+/** adds a group or category, or changes one. `look` changes only the icon of a built-in one. */
+function setOwn(kind, own, inside) {
+  const part = (name) => document.getElementById(`own-${name}`);
+  const [name, group] = [part("name"), part("group")];
+  const isLook = kind === "look";
+  part("title").textContent = isLook ? `Icon for ${own.name}` : own ? `Change ${own.name}` : "Add a group or category";
+  part("kind").value = isLook ? "category" : kind;
   name.value = own?.name ?? "";
   group.replaceChildren(...groupOptions());
-  group.value = own?.group.slug ?? "other";
-  group.disabled = Boolean(own);
+  group.value = inside?.slug ?? "other";
+  part("count").value = "spending";
+  let look;
+  const fit = () => {
+    const isGroup = part("kind").value === "group";
+    // where it belongs and what it counts as are set once, or old purchases would move
+    for (const [block, isShown] of [["kinds", !own], ["names", !isLook], ["groups", !own && !isGroup], ["counts", !own && isGroup]]) {
+      part(block).hidden = !isShown;
+      for (const field of part(block).querySelectorAll("input, select")) field.disabled = !isShown;
+    }
+    look = lookEditor(part("look"), own?.slug, isGroup);
+  };
+  part("kind").onchange = fit;
+  fit();
   namer.onclose = () => {
-    if (namer.returnValue === "save") change("/api/category/save", { id: own?.own ?? null, name: name.value, group: group.value });
+    if (namer.returnValue !== "save") return;
+    const [isGroup, chosen] = [part("kind").value === "group", look()];
+    act(async () => {
+      let slug = own?.slug;
+      if (!isLook) {
+        const id = own?.own ?? null;
+        ({ slug } = await (isGroup ? ask("/api/group/save", { id, name: name.value, is_income: part("count").value === "income" })
+          : ask("/api/category/save", { id, name: name.value, group: group.value })));
+      }
+      await saveLook(slug, chosen);
+    });
   };
   namer.returnValue = "";
   namer.showModal();
@@ -1172,31 +1541,62 @@ function standing({ spent, limit, heading, usual }) {
   return [`${money(limit - spent)} left`, false];
 }
 
-/** each group's spending against its limit. */
+/** what you chose to limit, with the groups you left out folded below. */
 function limits(list) {
-  return el("section", { class: "card" }, el("h2", {}, icon("target"), "Monthly limits"),
-    el("ul", { class: "limits" }, list.map((group) => {
-      const [words, warns] = standing(group);
-      const bar = el("span", { class: "bar" });
-      if (group.limit) bar.style.width = `${Math.min(100, Math.max(0, (group.spent / group.limit) * 100))}%`;
-      return el("li", { class: tint(group.slug) }, chip(group.slug),
-        el("div", {}, el("div", { class: "what" }, el("span", {}, group.name), el("span", { class: "amount" }, money(group.spent), group.limit ? el("span", { class: "quiet" }, ` of ${dollars(group.limit)}`) : null)),
-          group.limit ? el("span", { class: "track", "aria-hidden": "true" }, bar) : null,
-          el("div", { class: "what" }, el("small", { class: warns ? "alert" : "quiet" }, warns ? icon("alert") : null, words),
-            el("button", { type: "button", class: "plain", onclick: () => setLimit(group), "aria-label": `${group.limit ? "Change" : "Set"} limit for ${group.name}` }, group.limit ? "Change" : "Set limit"))));
-    })));
+  const row = (group) => {
+    const [words, warns] = standing(group);
+    const bar = el("span", { class: "bar" });
+    if (group.limit) bar.style.width = `${Math.min(100, Math.max(0, (group.spent / group.limit) * 100))}%`;
+    const own = categories.flatMap((one) => [one, ...one.subs]).find((one) => one.slug === group.slug);
+    return el("li", { class: tint(group.slug) },
+      el("button", { type: "button", class: "chip-button", title: "Change icon", "aria-label": `Change icon for ${group.name}`, onclick: () => own?.own != null ? setOwn(group.parent ? "category" : "group", own) : setOwn("look", group) }, chip(group.slug)),
+      el("div", {}, el("div", { class: "what" }, el("span", {}, group.name, group.parent ? el("span", { class: "quiet" }, ` in ${group.parent}`) : null), el("span", { class: "amount" }, money(group.spent), group.limit ? el("span", { class: "quiet" }, ` of ${dollars(group.limit)}`) : null)),
+        group.limit ? el("span", { class: "track", "aria-hidden": "true" }, bar) : null,
+        el("div", { class: "what" }, el("small", { class: warns ? "alert" : "quiet" }, warns ? icon("alert") : null, words),
+          el("button", { type: "button", class: "plain", onclick: () => setLimit(list, group), "aria-label": `${group.limit ? "Change" : "Set"} limit for ${group.name}` }, group.limit ? "Change" : "Set limit"))));
+  };
+  const [chosen, others] = [list.filter((group) => group.limit), list.filter((group) => !group.limit)];
+  // a category inside a group that has a limit too is already in the group's figures
+  const counted = chosen.filter((one) => !chosen.some((group) => one.slug.startsWith(`${group.slug}.`)));
+  const sum = (key) => counted.reduce((total, group) => total + group[key], 0);
+  return el("section", { class: "card" }, el("div", { class: "card-head" }, el("h2", {}, icon("target"), "Monthly limits"),
+    el("button", { type: "button", class: "button", onclick: () => setLimit(list) }, icon("plus"), "Add a limit")),
+  chosen.length ? [el("p", { class: "total-line budgeted" }, el("strong", {}, money(sum("spent"))), ` of ${dollars(sum("limit"))} budgeted `, el("span", { class: "quiet" }, "in what you chose to limit")),
+    el("ul", { class: "limits" }, chosen.map(row))] : el("p", { class: "quiet" }, "Nothing limited yet. Pick a whole group, like Food, or a single category, like Coffee."),
+  others.length ? el("details", { class: "splits others", open: !chosen.length }, el("summary", {}, `Without a limit (${others.length})`), el("ul", { class: "limits" }, others.map(row))) : null);
 }
 
-/** asks for a group's limit. */
-function setLimit(group) {
-  const input = document.getElementById("limit-amount");
-  document.getElementById("limit-title").textContent = `${group.name} limit`;
-  document.getElementById("limit-detail").textContent = group.usual === null ? "" : `You usually spend about ${dollars(group.usual)} a month.`;
-  document.getElementById("limit-remove").hidden = !group.limit;
-  input.value = group.limit ? group.limit / 100 : "";
+/** asks for a limit. without a group you also choose what it is for. */
+function setLimit(list, group) {
+  const part = (name) => document.getElementById(`limit-${name}`);
+  const [input, what] = [part("amount"), part("what")];
+  const has = (slug) => list.some((one) => one.slug === slug && one.limit);
+  part("title").textContent = group ? `${group.name} limit` : "New limit";
+  part("choose").hidden = Boolean(group);
+  what.disabled = Boolean(group);
+  what.replaceChildren(...(group ? [] : [el("option", { value: "", disabled: true, selected: true }, "Pick one"), ...categories.filter((one) => one.spending).map((one) => el("optgroup", { label: one.name },
+    has(one.slug) ? null : el("option", { value: one.slug }, `All of ${one.name}`),
+    one.subs.filter((sub) => sub.slug !== one.slug && !has(sub.slug)).map((sub) => el("option", { value: sub.slug }, sub.name))))]));
+  part("remove").hidden = !group?.limit;
+  input.value = group?.limit ? group.limit / 100 : "";
+  let look = () => null;
+  const fit = () => {
+    const slug = group?.slug ?? what.value;
+    const usual = list.find((one) => one.slug === slug)?.usual ?? null;
+    part("detail").textContent = usual === null ? "" : `You usually spend about ${dollars(usual)} a month.`;
+    if (slug) look = lookEditor(part("look"), slug, categories.some((one) => one.slug === slug && one.own !== null));
+    else part("look").replaceChildren();
+  };
+  what.onchange = fit;
+  fit();
   limiter.onclose = () => {
     const amount = { save: Math.round(input.valueAsNumber * 100), remove: null }[limiter.returnValue];
-    if (amount !== undefined) act(() => ask("/api/limit", { group: group.slug, amount }));
+    if (amount === undefined) return;
+    const [slug, chosen] = [group?.slug ?? what.value, amount === null ? null : look()];
+    act(async () => {
+      await ask("/api/limit", { group: slug, amount });
+      await saveLook(slug, chosen);
+    });
   };
   limiter.returnValue = "";
   limiter.showModal();
@@ -1256,8 +1656,10 @@ function flowColumns(data) {
   const refunds = data.groups.reduce((sum, group) => sum - Math.min(group.total, 0), 0);
   const aside = setAside(data);
   const left = data.income - data.spent - aside;
+  // your own groups for money in stand apart, unless one of them lost money and has no width to draw
+  const earned = data.earned.every((part) => part.total > 0) ? data.earned.map(({ name, slug, total }) => ({ name, slug, value: total })) : [{ name: "Income", slug: "income", value: data.income }];
   const sources = [
-    { name: "Income", slug: "income", value: data.income },
+    ...earned,
     { name: "Refunds", slug: "income", value: refunds },
     { name: "Beyond income", slug: "uncategorized", value: -left },
     { name: "From savings", slug: "income", value: -aside },
@@ -1396,8 +1798,10 @@ function ownSpace(plaid) {
 
 /** shown before any bank is connected. */
 async function welcome() {
-  const { plaid } = await ask("/api/accounts");
-  if (!plaid.ready) return el("div", { class: "narrow" }, el("h1", {}, "Add your Plaid keys"), plaidForm(plaid, true));
+  const data = await ask("/api/accounts");
+  const { plaid } = data;
+  if (!plaid.ready) return el("div", { class: "narrow" }, el("h1", {}, "Add your Plaid keys"), plaidForm(plaid, true),
+    el("p", {}, "Or start without a bank: ", el("button", { type: "button", onclick: () => setHeld(data) }, "Add an account by hand")));
   return el("div", { class: "narrow" }, el("h1", {}, "Connect your first bank"),
     el("p", {}, "Sprout can read balances and transactions. It can't move money. Start with one bank and check that the numbers look right before you add the rest."),
     el("p", {}, el("a", { class: "button-link", href: "/connect" }, icon("plus"), "Connect a bank")));
@@ -1414,43 +1818,76 @@ function line(item) {
   const cents = item.currency === "USD" ? money(Math.abs(item.amount)) : `${(Math.abs(item.amount) / 100).toFixed(2)} ${item.currency}`;
   const where = item.category === "income" && item.saves ? SAVED_INCOME : item.label;
   return el("tr", { class: moved ? "moved" : null },
-    el("td", { class: "date" }, dayName(item.date)),
+    el("td", { class: "date" }, fullDay(item.date)),
     el("td", { class: "who" }, el("div", {}, chip(item.category), el("span", {}, isWhole ? el("span", { class: "ends" }, route) : [el("span", { class: "name" }, item.merchant), route ? el("small", { class: "ends" }, route) : null], item.pending ? el("small", {}, "Pending") : null))),
     el("td", { class: "what" }, el("button", { type: "button", class: "plain", onclick: () => pick(item), "aria-label": `${where}. Change category for ${isWhole ? `${money(Math.abs(item.amount))} ${ends(item).join(" ").replace("From", "from")}` : item.merchant}` }, where), item.guessed ? el("small", {}, "AI guess") : null),
     el("td", { class: "account quiet" }, isWhole ? null : item.account),
     el("td", { class: `amount${item.amount < 0 && !moved ? " in" : ""}` }, item.amount < 0 && !isWhole ? `+${cents}` : cents, moved ? el("small", {}, "Not counted") : null));
 }
 
+/** the ways to order transactions. the first is what you get without choosing. */
+const SORTS = [["", "Newest first"], ["oldest", "Oldest first"], ["largest", "Largest first"], ["smallest", "Smallest first"], ["name", "Name, A to Z"]];
+
 /** the activity page. */
 async function activity(query) {
   const [data, { accounts }] = await Promise.all([ask(`/api/activity?${query}`), ask("/api/accounts")]);
   const filters = Object.fromEntries(query);
-  const go = (changes) => { location.hash = link("activity", { ...filters, offset: "", ...changes }); };
-  const choice = (label, name, options) => {
-    const box = el("select", { "aria-label": label, onchange: (event) => go({ [name]: event.target.value }) },
-      el("option", { value: "" }, label), options.map(([value, text]) => el("option", { value }, text)));
+  const { month, offset: skipped, sort, ...narrowed } = filters;
+  const offset = Number(skipped ?? 0);
+  // reads the whole form, so choosing from a list keeps what was typed
+  const apply = () => {
+    const asked = Object.fromEntries(new FormData(form));
+    asked.q = asked.q.trim();
+    // the server reads amounts as json, which has no ".5"
+    for (const name of ["min", "max"]) asked[name] = asked[name] && String(Number(asked[name]));
+    if (!asked.category?.startsWith(`${asked.group}.`) && asked.category !== asked.group) asked.category = "";
+    location.hash = link("activity", { month, ...asked });
+  };
+  const choice = (label, name, options, props = {}) => {
+    const box = el("select", { name, class: `pill${filters[name] && name !== "sort" ? " on" : ""}`, "aria-label": label, onchange: apply, ...props }, options.map(([value, text]) => el("option", { value }, text)));
     box.value = filters[name] ?? "";
     return box;
   };
-  const [year, month] = data.month.split("-").map(Number);
-  const near = (step) => { const day = new Date(year, month - 1 + step, 1); return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}`; };
+  const field = (label, name, props) => el("label", {}, label, el("input", { name, value: filters[name] ?? "", ...props }));
+  const dollar = { type: "number", min: 0, step: "0.01", inputmode: "decimal", placeholder: "$" };
+  /** a range in a panel that opens under its name. it waits for "apply", because a date changes on every key. */
+  const range = (words, isOn, ...fields) => el("details", { class: "range", name: "range" }, el("summary", { class: `pill${isOn ? " on" : ""}` }, words, icon("down")),
+    el("div", { class: "panel" }, fields, el("button", { class: "main" }, "Apply")));
+  const says = (low, high, any, since, until, show) => low && high ? `${show(low)} – ${show(high)}` : low ? since(show(low)) : high ? until(show(high)) : any;
+  const [year, monthNumber] = data.month.split("-").map(Number);
+  const near = (step) => { const day = new Date(year, monthNumber - 1 + step, 1); return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}`; };
   const isLatest = toDate(near(1)) > new Date();
-  const offset = Number(filters.offset ?? 0);
-  const { month: _, offset: __, ...kept } = filters;
-  return [heading("Transactions"),
-    el("form", { class: "filters", role: "search", onsubmit: (event) => { event.preventDefault(); go({ q: event.target.q.value.trim() }); } },
-      filters.q ? null : months("activity", { month: data.month, previous: near(-1), next: isLatest ? null : near(1) }, kept),
-      el("input", { type: "search", name: "q", placeholder: "Search every month", "aria-label": "Search every month", value: filters.q ?? "" }),
-      choice("All accounts", "account", accounts.map((account) => [account.id, account.mask ? `${account.name} ${account.mask}` : account.name])),
-      choice("All groups", "group", categories.map((group) => [group.slug, group.name]))),
-    // moves are never added up, because money going both ways has no useful sum
-    filters.group === "move" ? null : el("p", { class: "total-line" }, el("strong", {}, money(filters.group === "income" ? data.income : data.spent)), filters.group === "income" ? " came in " : " spent ",
-      el("span", { class: "quiet" }, filters.q ? "in what matches" : `in ${monthName(data.month)}`)),
-    el("div", { class: "card" }, data.lines.length ? el("table", { class: "sheet lines" }, el("tbody", {}, data.lines.map(line))) : el("p", { class: "quiet" }, "No transactions match.")),
+  const isDated = Boolean(filters.from || filters.to);
+  const isSized = Boolean(filters.min || filters.max);
+  const isIn = filters.group === "income" || filters.group?.startsWith("income.");
+  const subs = categories.find((group) => group.slug === filters.group)?.subs ?? [];
+  const search = isDated ? "Search these dates" : "Search every month";
+  const form = el("form", { id: "find", class: "finder", role: "search", onsubmit: (event) => { event.preventDefault(); apply(); } },
+    el("div", { class: "seek" }, el("button", { "aria-label": "Search" }, icon("search")), el("input", { type: "search", name: "q", placeholder: search, "aria-label": search, value: filters.q ?? "" })),
+    el("div", { class: "pills" },
+      choice("Account", "account", [["", "All accounts"], ...accounts.map((account) => [account.id, account.mask ? `${account.name} ${account.mask}` : account.name])]),
+      choice("Group", "group", [["", "All groups"], ...categories.map((group) => [group.slug, group.name]), ["uncategorized", "Uncategorized"]]),
+      subs.length > 1 ? choice("Category", "category", [["", "All categories"], ...subs.map((sub) => [sub.slug, sub.name])]) : null,
+      range(says(filters.from, filters.to, "Any date", (day) => `Since ${day}`, (day) => `Until ${day}`, fullDay), isDated, field("From", "from", { type: "date" }), field("To", "to", { type: "date" })),
+      range(says(filters.min, filters.max, "Any amount", (cost) => `${cost} or more`, (cost) => `Up to ${cost}`, (text) => exact.format(Number(text)).replace(".00", "")), isSized, field("At least", "min", dollar), field("At most", "max", dollar)),
+      Object.values(narrowed).some(Boolean) ? el("a", { class: "clear", href: link("activity", { month, sort }) }, "Clear filters") : null));
+  return [heading("Transactions", filters.q || isDated ? null : months("activity", { month: data.month, previous: near(-1), next: isLatest ? null : near(1) }, { ...narrowed, sort })), form,
+    el("section", { class: "card" }, el("div", { class: "card-head list-head" },
+      // moves are never added up, because money going both ways has no useful sum
+      filters.group === "move" ? el("p", { class: "quiet" }, "Your own money moving, so there's no total") : el("p", { class: "total-line" }, el("strong", {}, money(isIn ? data.income : data.spent)), isIn ? " came in " : " spent ",
+        el("span", { class: "quiet" }, filters.q || isDated || isSized ? "in what matches" : `in ${monthName(data.month)}`)),
+      el("label", { class: "sort" }, el("span", { class: "quiet" }, "Sort"), choice("Sort by", "sort", SORTS, { form: "find" }))),
+    data.lines.length ? el("table", { class: "sheet lines" }, el("tbody", {}, data.lines.map(line))) : el("p", { class: "quiet" }, "No transactions match.")),
     el("p", { class: "buttons" },
-      offset > 0 ? el("a", { href: link("activity", { ...filters, offset: Math.max(0, offset - 100) || "" }) }, "Newer") : null,
-      data.more ? el("a", { href: link("activity", { ...filters, offset: offset + 100 }) }, "Older") : null)];
+      offset > 0 ? el("a", { href: link("activity", { ...filters, offset: Math.max(0, offset - 100) || "" }) }, "Previous") : null,
+      data.more ? el("a", { href: link("activity", { ...filters, offset: offset + 100 }) }, "Next") : null)];
 }
+
+// a panel closes when you look elsewhere
+for (const kind of ["pointerdown", "keydown"]) document.addEventListener(kind, (event) => {
+  if (kind === "keydown" && event.key !== "Escape") return;
+  for (const panel of document.querySelectorAll(".range[open]")) if (kind === "keydown" || !panel.contains(event.target)) panel.open = false;
+});
 
 /** an icon for each kind of account. */
 const ACCOUNTS = { credit: "card", loan: "receipt", investment: "growth", depository: "wallet" };
@@ -1475,7 +1912,7 @@ async function accounts() {
     error: (bank) => `Last sync failed (${bank.error})`,
     disconnected: () => "Disconnected. Its history is kept.",
   };
-  const banks = data.banks.map((bank) => el("section", { class: "card" },
+  const banks = data.banks.map((bank) => card(bank.id, bank.name, 12, el("section", { class: "card" },
     el("div", { class: "bank-head" },
       el("span", { class: "chip" }, icon("bank")), el("div", { class: "grow" }, el("h2", {}, bank.name), el("p", { class: `quiet${bank.status === "needs_login" ? " alert" : ""}` }, states[bank.status](bank))),
       bank.status === "disconnected" ? null : el("div", { class: "buttons" },
@@ -1486,12 +1923,146 @@ async function accounts() {
       return el("tr", {}, el("th", { scope: "row" }, el("div", {}, icon((account.own_subtype ?? account.subtype) === "savings" ? "piggy" : ACCOUNTS[account.type] ?? "wallet"),
         el("span", {}, accountName(account), account.type === "depository" ? typePicker(account) : el("small", { class: "quiet" }, ` ${account.subtype}`)))),
         el("td", {}, account.balance === null ? "–" : `${money(account.balance)}${owed ? " owed" : ""}`));
-    })))));
-  if (!data.plaid.ready && !data.banks.length) return welcome();
+    }))))));
+  const typed = data.accounts.filter((account) => account.bank === "manual");
+  if (!data.plaid.ready && !data.banks.length && !typed.length) return welcome();
+  if (typed.length) banks.push(card("entered", "Accounts you entered", 12, heldList(typed, data)));
   return [el("div", { class: "bank-head bank" }, el("div", { class: "grow" }, el("h1", {}, "Accounts"),
     el("p", { class: "quiet" }, `${data.banks.length} bank connection${data.banks.length === 1 ? "" : "s"} used. Plaid's free plan allows 10 in total, and disconnecting doesn't give one back.`)),
-  el("div", { class: "buttons" }, el("a", { href: "/api/export.csv", class: "button", download: true }, icon("download"), "Download everything as CSV"), el("a", { class: "button-link", href: "/connect" }, icon("plus"), "Connect a bank"))), banks,
-  data.plaid.own ? ownSpace(data.plaid) : null];
+  el("div", { class: "buttons" }, el("a", { href: "/api/export.csv", class: "button", download: true }, icon("download"), "Download everything as CSV"), el("a", { class: "button-link", href: "/connect" }, icon("plus"), "Connect a bank"), el("button", { type: "button", onclick: () => setHeld(data) }, "Add by hand"), editLayout())), board("accounts", banks), data.plaid.own ? ownSpace(data.plaid) : null];
+}
+
+/** kinds of account you can enter, by the type and subtype they are kept as. */
+const HELD = [["health", "Health savings (HSA)", "hsa"], ["retire", "Retirement", "retirement"], ["invest", "Investments", "brokerage"], ["cash", "Cash or savings", "savings"], ["other", "Something else", ""]];
+
+/** a day of the month, like 1st or 22nd. */
+const nth = (day) => `${day}${{ one: "st", two: "nd", few: "rd" }[new Intl.PluralRules("en", { type: "ordinal" }).select(day)] ?? "th"}`;
+/** the same, with negative days counted from the end. the 31st is the last day in every month. */
+const monthDay = (day) => day === -1 || day === 31 ? "last day" : day < 0 ? `${nth(-day)} to last day` : nth(day);
+
+/** accounts entered by hand, each with the day its balance was true. */
+function heldList(list, data) {
+  const basis = ({ rate, of }) => !rate ? "" : `, ${Math.abs(rate) / 1000}% ${of ? `a month of ${placeName(data, data.accounts.find((one) => one.id === of))}` : "a year"}`;
+  return el("section", { class: "card" },
+    el("div", { class: "bank-head" }, el("span", { class: "chip" }, icon("wallet")), el("div", { class: "grow" }, el("h2", {}, "Accounts you entered"), el("p", { class: "quiet" }, "These don't sync. Update them now and then."))),
+    el("table", { class: "sheet" }, el("tbody", {}, list.map((account) => {
+      const [kind, name] = HELD.find(([, , subtype]) => subtype === account.subtype) ?? HELD.at(-1);
+      return el("tr", {}, el("th", { scope: "row" }, el("div", {}, icon(KIND_ICONS[kind]),
+        el("span", {}, account.name, el("small", { class: "quiet" }, ` ${name}, ${account.monthly.length ? `${money(account.entered)} on ${fullDay(account.as_of)}, and since then:` : `as of ${fullDay(account.as_of)}`}`),
+          account.monthly.length ? el("ul", { class: "owing" }, account.monthly.map((one) => el("li", {},
+            el("span", {}, one.name || ((one.rate || one.amount) < 0 ? "Money out" : "Money in"), el("span", { class: "quiet" }, `${basis(one)}, ${monthDay(one.day)} of each month`)),
+            el("span", { class: "amount" }, `${one.rate ? "about " : ""}${(one.rate || one.amount) < 0 ? "−" : "+"}${money(Math.abs(one.amount))}`)))) : null))),
+        el("td", {}, `${money(account.balance)} `, el("button", { type: "button", class: "plain", onclick: () => setHeld(data, account, kind), "aria-label": `Update ${account.name}` }, "Update")));
+    }))));
+}
+
+/** an account with its bank, since two banks can both call one "HSA". */
+const placeName = (data, account) => `${accountName(account)}, ${data.banks.find((bank) => bank.id === account.bank)?.name ?? "entered by you"}`;
+
+/** an account can have up to 10 monthly changes. */
+function checkMonthly() {
+  const rows = document.querySelectorAll("#held-monthly .owed");
+  rows[0].hidden = rows.length < 2;
+  document.getElementById("held-more").disabled = rows.length > 10;
+}
+
+/** adds a line for something monthly to the dialog, and returns its first box. `sources` are the accounts a fee can go by. */
+function addMonthly({ name = "", amount, day, rate, of }, sources) {
+  const box = (label, props) => el("input", { "aria-label": label, autocomplete: "off", ...props });
+  const first = box("What it is, optional", { type: "text", maxlength: 40, placeholder: "What it is" });
+  const basis = el("select", { class: "basis", "aria-label": "How it's worked out" }, el("option", { value: "set" }, "Set amount, $"), el("option", { value: "self" }, "Interest, % a year"),
+    sources.map((account) => el("option", { value: `of:${account.id}` }, `% a month of ${account.place}`)));
+  // no inputmode, because a phone's number pad has no minus sign
+  const size = box("How much, with a minus for money out", { type: "number", required: true });
+  const choices = (days) => days.map((value) => el("option", { value }, monthDay(value).replace("last day", value === -1 ? "Last day" : "last")));
+  const on = el("select", { class: "on", "aria-label": "Day of the month", required: true }, el("option", { value: "", disabled: true }, "Pick"),
+    el("optgroup", { label: "End of the month" }, choices([-1, -2, -3, -4, -5])), el("optgroup", { label: "Day of the month" }, choices(Array.from({ length: 30 }, (_, at) => at + 1))));
+  const fit = () => {
+    const isSet = basis.value === "set";
+    setProps(size, { min: isSet ? -1000000 : -100, max: isSet ? 1000000 : 100, step: isSet ? 0.01 : 0.001, placeholder: isSet ? "-1.00" : basis.value === "self" ? "0.1" : "-0.03" });
+  };
+  basis.onchange = () => { size.value = ""; fit(); };
+  first.value = name;
+  basis.value = of ? `of:${of}` : rate ? "self" : "set";
+  fit();
+  size.value = rate ? rate / 1000 : amount === undefined ? "" : amount / 100;
+  on.value = day === 31 ? -1 : day ?? "";
+  const row = el("div", { class: "owed" }, first, size, on, el("button", { type: "button", class: "plain", "aria-label": "Take this off", onclick: () => { row.remove(); checkMonthly(); } }, "×"), basis);
+  document.getElementById("held-monthly").append(row);
+  checkMonthly();
+  return first;
+}
+
+/** adds an account by hand, or changes one. */
+function setHeld(data, account, kind = "health") {
+  const part = (name) => document.getElementById(`held-${name}`);
+  const now = new Date();
+  const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((number) => String(number).padStart(2, "0")).join("-");
+  part("title").textContent = account ? account.name : "New account";
+  part("name").value = account?.name ?? "";
+  part("kind").replaceChildren(...HELD.map(([value, name]) => el("option", { value }, name)));
+  part("kind").value = kind;
+  // left empty, so that a rename doesn't pass for a fresh balance
+  part("balance").value = "";
+  part("balance").required = !account;
+  part("balance").placeholder = account ? `Leave empty to keep ${money(account.entered)}` : "";
+  // a fee can go by any account but this one and what is owed
+  const used = (account?.monthly ?? []).map((one) => one.of);
+  const isOpen = ({ bank }) => bank === "manual" || data.banks.some(({ id, status }) => id === bank && status !== "disconnected");
+  const sources = data.accounts.filter((one) => one.id !== account?.id && !["credit", "loan"].includes(one.type) && (isOpen(one) || used.includes(one.id)))
+    .map((one) => ({ ...one, place: placeName(data, one) }));
+  part("monthly").replaceChildren(el("div", { class: "owed quiet", "aria-hidden": "true" }, ["What", "How much", "Day"].map((name) => el("span", {}, name))));
+  for (const one of account?.monthly ?? []) addMonthly(one, sources);
+  checkMonthly();
+  part("more").onclick = () => addMonthly({}, sources).focus();
+  // the account its investments are in, which is the one the first fee goes by
+  const invested = part("invested");
+  const fee = () => [...part("monthly").querySelectorAll(".basis")].find((basis) => basis.value.startsWith("of:"));
+  const match = () => { invested.value = fee()?.value.slice(3) ?? ""; };
+  invested.replaceChildren(el("option", { value: "" }, "Not invested, or not in Sprout"), ...sources.map((one) => el("option", { value: one.id }, one.place)));
+  invested.onchange = () => {
+    const basis = fee();
+    if (!invested.value) basis?.closest(".owed").remove();
+    else if (basis) basis.value = `of:${invested.value}`;
+    // healthequity's own fee and day. both can be changed in the line
+    else addMonthly({ name: "Investment fee", rate: -30, of: invested.value, day: 7 }, sources);
+    checkMonthly();
+  };
+  part("monthly").onchange = match;
+  part("monthly").onclick = match;
+  match();
+  const onlyHealth = () => { part("where").hidden = part("kind").value !== "health" || !sources.length; };
+  part("kind").onchange = () => {
+    onlyHealth();
+    if (part("where").hidden && invested.value) { invested.value = ""; invested.onchange(); }
+  };
+  onlyHealth();
+  // with one other hsa there is little doubt that it holds the invested part
+  const likely = sources.filter((one) => /\bhsa\b|health savings/i.test(`${one.subtype} ${one.name}`));
+  if (!account && likely.length === 1) { invested.value = likely[0].id; invested.onchange(); }
+  part("connect").hidden = Boolean(account);
+  part("day").max = today;
+  part("day").value = today;
+  part("detail").textContent = "For an account Plaid can't connect, like a HealthEquity HSA. Copy the balance from its site. An older date fills in the past, so your net worth line can reach further back. Give fees a minus sign, like -1. A percentage goes by the average balance of the month that just ended. Monthly changes count from the newest balance you typed, so type a new one now and then to correct it.";
+  part("remove").hidden = !account;
+  holder.onclose = () => {
+    if (holder.returnValue === "remove" && confirm(`Remove ${account.name} and its past balances?`)) act(() => ask("/api/account/remove", { id: account.id }));
+    if (holder.returnValue !== "save") return;
+    const typed = part("balance").value;
+    const monthly = [...part("monthly").querySelectorAll(".owed:not(.quiet)")].map((row) => {
+      const [name, size] = row.querySelectorAll("input");
+      const basis = row.querySelector(".basis").value;
+      const line = { name: name.value, day: Number(row.querySelector(".on").value) };
+      if (basis === "set") return { ...line, amount: Math.round(size.valueAsNumber * 100) };
+      return { ...line, rate: Math.round(size.valueAsNumber * 1000), of: basis === "self" ? null : basis.slice(3) };
+    });
+    act(() => ask("/api/account", {
+      id: account?.id ?? "", name: part("name").value, kind: part("kind").value,
+      balance: typed === "" ? null : Math.round(Number(typed) * 100), as_of: part("day").value, monthly,
+    }));
+  };
+  holder.returnValue = "";
+  holder.showModal();
 }
 
 /** a loan's own name, or its place on the bill. */
@@ -1518,14 +2089,14 @@ async function loans() {
   const open = new Map(data.banks.filter((bank) => bank.status !== "disconnected").map((bank) => [bank.id, bank.name]));
   const reported = data.accounts.filter((account) => account.type === "loan" && open.has(account.bank));
   const total = [...list, ...reported].reduce((sum, { balance }) => sum + (balance ?? 0), 0);
-  return [heading("Loans", el("button", { type: "button", class: "main", onclick: () => setLoan() }, "Add a loan")),
+  return [heading("Loans", el("button", { type: "button", class: "main", onclick: () => setLoan() }, "Add a loan"), editLayout()),
     list.length + reported.length > 1 ? el("p", { class: "total-line" }, el("strong", {}, money(total)), " owed in all") : null,
-    list.length ? el("section", { class: "card" }, loanList(list))
-      : el("section", { class: "card" }, el("p", {}, "Add a loan here when its lender can't be connected, like MOHELA. Link the payments from your bank account, and they bring the balance down.")),
-    reported.length ? el("section", { class: "card" }, el("h2", {}, icon("bank"), "From your banks"),
+    board("loans", card("entered", "Loans you entered", 12, list.length ? el("section", { class: "card" }, loanList(list))
+      : el("section", { class: "card" }, el("p", {}, "Add a loan here when its lender can't be connected, like MOHELA. Link the payments from your bank account, and they bring the balance down."))),
+    card("reported", "From your banks", 12, reported.length ? el("section", { class: "card" }, el("h2", {}, icon("bank"), "From your banks"),
       el("table", { class: "sheet" }, el("tbody", {}, reported.map((account) => el("tr", {},
         el("th", { scope: "row" }, accountName(account), el("small", { class: "quiet" }, ` ${open.get(account.bank)}`)),
-        el("td", {}, account.balance === null ? "–" : `${money(account.balance)} owed`)))))) : null];
+        el("td", {}, account.balance === null ? "–" : `${money(account.balance)} owed`)))))) : null))];
 }
 
 /** loans entered by hand, each with how its balance came about. */
@@ -1690,7 +2261,7 @@ function pick(item, alwaysOn = false, items = [item]) {
   select.value = item.category && item.category !== "uncategorized" ? item.category : "";
   always.checked = alwaysOn;
   const [fresh, name, group] = ["picker-new", "picker-name", "picker-group"].map((id) => document.getElementById(id));
-  group.replaceChildren(...groupOptions());
+  group.replaceChildren(...groupOptions(), el("optgroup", { label: "Or start a group with this name" }, el("option", { value: "new-spending" }, "New group for spending"), el("option", { value: "new-income" }, "New group for money in")));
   group.value = "other";
   name.value = "";
   select.onchange = () => {
@@ -1705,8 +2276,9 @@ function pick(item, alwaysOn = false, items = [item]) {
     act(async () => {
       let category = select.value;
       if (category === "new") {
-        ({ slug: category } = await ask("/api/category/save", { name: name.value, group: group.value }));
-        categories = await ask("/api/categories");
+        const isGroup = group.value.startsWith("new-");
+        ({ slug: category } = await (isGroup ? ask("/api/group/save", { name: name.value, is_income: group.value === "new-income" }) : ask("/api/category/save", { name: name.value, group: group.value })));
+        await loadCategories();
       }
       await fileAs(items.map(({ id }) => id), category, always.checked, merchants.length === 1 ? merchants[0] : "these merchants");
     });
@@ -1843,16 +2415,16 @@ function aiState(ai) {
 async function ai() {
   const [state, data] = await Promise.all([ask("/api/ai"), month("")]);
   aiTab(state.up);
-  const title = heading("Local AI", el("a", { class: "button", href: "#settings" }, icon("sliders"), "Connection"));
+  const title = heading("Local AI", el("a", { class: "button", href: "#settings" }, icon("sliders"), "Connection"), state.up ? editLayout() : null);
   if (!state.up) return [title, el("section", { class: "card" }, aiState(state))];
   const { headline } = data?.insights ?? {};
-  return [title, asking(),
-    el("section", { class: "card" }, el("h2", {}, icon("sparkle"), "This month"),
-      headline ? el("p", { class: "headline" }, headline) : el("p", { class: "quiet" }, "No summary yet. It writes one once there are a few things worth knowing.")),
-    el("section", { class: "card" }, el("h2", {}, icon("tag"), "What it sorted"),
-      data?.guesses.length ? el("ul", { class: "look" }, guessed(data.guesses)) : el("p", { class: "quiet" }, "Nothing waiting for you. Merchants your bank couldn't place show up here once it has sorted them.")),
-    el("section", { class: "card" }, el("h2", {}, icon("server"), "How it's doing"), aiState(state),
-      el("p", { class: "quiet" }, "It runs on your own network and never supplies a number. Every figure comes from your transactions."))];
+  return [title, asking(), board("ai",
+    card("month", "This month", 12, el("section", { class: "card" }, el("h2", {}, icon("sparkle"), "This month"),
+      headline ? el("p", { class: "headline" }, headline) : el("p", { class: "quiet" }, "No summary yet. It writes one once there are a few things worth knowing."))),
+    card("sorted", "What it sorted", 12, el("section", { class: "card" }, el("h2", {}, icon("tag"), "What it sorted"),
+      data?.guesses.length ? el("ul", { class: "look" }, guessed(data.guesses)) : el("p", { class: "quiet" }, "Nothing waiting for you. Merchants your bank couldn't place show up here once it has sorted them."))),
+    card("state", "How it's doing", 12, el("section", { class: "card" }, el("h2", {}, icon("server"), "How it's doing"), aiState(state),
+      el("p", { class: "quiet" }, "It runs on your own network and never supplies a number. Every figure comes from your transactions."))))];
 }
 
 /** the colours to choose from, by the name in the style sheet. */
@@ -1918,7 +2490,7 @@ function settings() {
 async function show() {
   const mine = ++visit;
   const { page, query } = where();
-  const pages = { home, look, goals, loans, worth, flow, budget, activity, accounts, ai, settings };
+  const pages = { home, look, goals, loans, worth, forecast, flow, budget, activity, accounts, ai, settings };
   const name = page in pages ? page : "home";
   for (const item of document.querySelectorAll("nav a, .session a")) {
     if (item.hash === `#${name}`) {
@@ -1930,9 +2502,9 @@ async function show() {
   }
   try {
     if (!categories.length) {
-      const [all, me] = await Promise.all([ask("/api/categories"), ask("/api/me")]);
-      categories = all;
+      const me = await ask("/api/me");
       who(me.login === "demo" ? "" : me.login);
+      await loadCategories();
     }
     signedIn(true);
     const content = await pages[name](query);
@@ -1948,6 +2520,9 @@ async function show() {
 // plain buttons, so that enter in the amount box saves instead of pressing the first one
 for (const button of document.querySelectorAll("dialog .cancel")) button.addEventListener("click", () => button.closest("dialog").close(""));
 document.getElementById("goal-remove").addEventListener("click", () => goaler.close("remove"));
+document.getElementById("future-remove").addEventListener("click", () => planner.close("remove"));
+document.getElementById("event-remove").addEventListener("click", () => eventer.close("remove"));
+document.getElementById("held-remove").addEventListener("click", () => holder.close("remove"));
 document.getElementById("loan-remove").addEventListener("click", () => loaner.close("remove"));
 document.getElementById("limit-remove").addEventListener("click", () => limiter.close("remove"));
 window.addEventListener("hashchange", () => { notice.textContent = ""; show(); });

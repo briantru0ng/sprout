@@ -43,7 +43,7 @@ async function start() {
   const returning = query.has("oauth_state_id");
   const { token } = returning
     ? await ask("/api/link/pending")
-    : await ask("/api/link/token", { bank: query.get("bank") ?? "" });
+    : await ask("/api/link/token", { bank: query.get("bank") ?? "", only: query.get("only") ?? "" });
   if (!window.Plaid) {
     say("Plaid's sign-in didn't load. Check that your ad blocker or DNS allows cdn.plaid.com.");
     return;

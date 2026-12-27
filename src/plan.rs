@@ -1,12 +1,13 @@
 //! monthly limits, and the bills that come back every month.
 
-use crate::facts::{Repeat, Span, group_totals, oldest_day, repeats};
+use crate::facts::{Repeat, Span, category_totals, oldest_day, repeats, total_in};
 use crate::date::{Day, format, month_start, to_ymd};
 use std::collections::{HashMap, HashSet};
-use crate::categories::GROUPS;
+use crate::categories::is_within;
 use crate::json::{Json, obj};
 use crate::report::banks;
 use crate::sqlite::Db;
+use crate::own::Names;
 
 /// how long a bill can stay away before it counts as cancelled
 const GONE_AFTER: Day = 62;
@@ -17,21 +18,21 @@ const MIN_PACE_DAYS: Day = 7;
 /// how many earlier months "usual" is based on
 const USUAL_MONTHS: i64 = 3;
 
-/// the limit for each group that has one, in cents.
+/// the limit for each group or category that has one, in cents.
 pub fn limits(db: &Db) -> Result<HashMap<String, i64>, String> {
     let rows = db.rows("SELECT category, amount FROM limits", &[])?;
     Ok(rows.iter().map(|row| (row.text(0), row.int(1))).collect())
 }
 
-/// sets a group's limit, or removes it when there is no amount.
-pub fn set_limit(db: &Db, group: &str, amount: Option<i64>) -> Result<(), String> {
+/// sets the limit of a group or category, or removes it when there is no amount.
+pub fn set_limit(db: &Db, slug: &str, amount: Option<i64>) -> Result<(), String> {
     match amount {
         Some(amount) => db.run(
             "INSERT INTO limits VALUES (?, ?)
                 ON CONFLICT(category) DO UPDATE SET amount = excluded.amount",
-            &[group.into(), amount.into()],
+            &[slug.into(), amount.into()],
         ),
-        None => db.run("DELETE FROM limits WHERE category = ?", &[group.into()]),
+        None => db.run("DELETE FROM limits WHERE category = ?", &[slug.into()]),
     }
     .map(|_| ())
 }
@@ -54,8 +55,11 @@ fn forecast(spent: i64, billed: i64, still_due: i64, day: Day, days: Day) -> i64
     billed + paced + still_due
 }
 
-/// average spending per group over the last full months, if there are any.
-fn usual(db: &Db, month: Day) -> Result<Option<HashMap<String, i64>>, String> {
+/// spending per category, and the number of months it is from.
+type Usual = (HashMap<String, i64>, i64);
+
+/// spending per category over the last full months, and how many there were. nothing without any.
+fn usual(db: &Db, month: Day) -> Result<Option<Usual>, String> {
     let Some(oldest) = oldest_day(db)? else {
         return Ok(None);
     };
@@ -66,13 +70,12 @@ fn usual(db: &Db, month: Day) -> Result<Option<HashMap<String, i64>>, String> {
             break;
         }
         let to = month_start(from, 1);
-        for (group, total) in group_totals(db, Span { from, to })? {
-            *sums.entry(group).or_insert(0) += total;
+        for (slug, total) in category_totals(db, Span { from, to })? {
+            *sums.entry(slug).or_insert(0) += total;
         }
         count += 1;
     }
-    sums.values_mut().for_each(|sum| *sum /= count.max(1));
-    Ok((count > 0).then_some(sums))
+    Ok((count > 0).then_some((sums, count)))
 }
 
 /// what became of a bill's next charge.
@@ -104,7 +107,7 @@ pub fn plan(db: &Db, today: Day) -> Result<Json, String> {
     bills.retain(|bill| !closed.contains(&bill.account));
     bills.sort_by_key(|bill| next_month(bill.day));
 
-    let spent = group_totals(
+    let spent = category_totals(
         db,
         Span {
             from,
@@ -112,13 +115,24 @@ pub fn plan(db: &Db, today: Day) -> Result<Json, String> {
         },
     )?;
     let (limits, usual) = (limits(db)?, usual(db, from)?);
-    let groups = GROUPS.iter().map(|group| {
-        let slug = group.slug;
-        let spent = spent.get(slug).copied().unwrap_or(0);
+    // every group, each followed by the categories inside it that have a limit of their own
+    let names = Names::load(db)?;
+    let mut limited: Vec<&str> = limits.keys().map(String::as_str).collect();
+    limited.sort_unstable();
+    let mut rows: Vec<(&str, Option<&str>)> = Vec::new();
+    for (group, _) in names.spending() {
+        rows.push((group, None));
+        let inside = limited
+            .iter()
+            .filter(|slug| **slug != group && is_within(slug, group));
+        rows.extend(inside.map(|slug| (*slug, Some(group))));
+    }
+    let groups = rows.into_iter().map(|(slug, parent)| {
+        let spent = total_in(&spent, slug);
         let sum = |wanted: &dyn Fn(&Repeat) -> bool| -> i64 {
             bills
                 .iter()
-                .filter(|bill| bill.category.split('.').next() == Some(slug) && wanted(bill))
+                .filter(|bill| is_within(&bill.category, slug) && wanted(bill))
                 .map(|bill| bill.amount)
                 .sum()
         };
@@ -129,10 +143,12 @@ pub fn plan(db: &Db, today: Day) -> Result<Json, String> {
         let heading = forecast(spent, billed, still_due, today - from + 1, to - from);
         let usual = usual
             .as_ref()
-            .map(|usual| usual.get(slug).copied().unwrap_or(0));
+            .map(|(sums, months)| total_in(sums, slug) / months);
         obj([
             ("slug", slug.into()),
-            ("name", group.name.into()),
+            ("name", names.title(slug).into()),
+            // the group it is in, or null for a group itself
+            ("parent", parent.map(|parent| names.title(parent)).into()),
             ("spent", spent.into()),
             ("limit", limits.get(slug).copied().into()),
             ("heading", heading.into()),

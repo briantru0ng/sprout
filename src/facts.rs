@@ -1,11 +1,12 @@
 //! plain facts worth knowing about a month. all of it is arithmetic, none of it is ai.
 
-use crate::categories::GROUPS;
+use crate::categories::is_within;
 use crate::date::{Day, format as format_day, month_start, to_ymd};
 use std::collections::{BTreeMap, HashMap};
 use crate::json::{Json, obj};
 use crate::plan::limits;
 use crate::sqlite::{Db, Row};
+use crate::own::Names;
 
 /// how many earlier months "usual" is based on
 const USUAL_MONTHS: i64 = 3;
@@ -65,19 +66,26 @@ fn short_day(day: Day) -> String {
     format!("{} {date}", NAMES[(month - 1) as usize])
 }
 
-/// spending per group over some days.
-pub fn group_totals(db: &Db, span: Span) -> Result<HashMap<String, i64>, String> {
+/// spending per category over some days.
+pub fn category_totals(db: &Db, span: Span) -> Result<HashMap<String, i64>, String> {
     let sql = "SELECT category, SUM(amount) FROM ledger
         WHERE kind = 'spend' AND day >= ? AND day < ? GROUP BY category";
+    let rows = db.rows(sql, &[span.from.into(), span.to.into()])?;
+    Ok(rows.iter().map(|row| (row.text(0), row.int(1))).collect())
+}
+
+/// the part of those totals that belongs to one group or category.
+pub fn total_in(totals: &HashMap<String, i64>, outer: &str) -> i64 {
+    let inside = totals.iter().filter(|(slug, _)| is_within(slug, outer));
+    inside.map(|(_, total)| total).sum()
+}
+
+/// spending per group over some days.
+pub fn group_totals(db: &Db, span: Span) -> Result<HashMap<String, i64>, String> {
     let mut totals = HashMap::new();
-    for row in db.rows(sql, &[span.from.into(), span.to.into()])? {
-        let slug = row
-            .text(0)
-            .split('.')
-            .next()
-            .unwrap_or_default()
-            .to_string();
-        *totals.entry(slug).or_insert(0) += row.int(1);
+    for (slug, total) in category_totals(db, span)? {
+        let group = slug.split('.').next().unwrap_or_default().to_string();
+        *totals.entry(group).or_insert(0) += total;
     }
     Ok(totals)
 }
@@ -88,17 +96,18 @@ pub fn oldest_day(db: &Db) -> Result<Option<Day>, String> {
     Ok(rows.first().and_then(|row| row.opt_int(0)))
 }
 
-/// groups that went past the limit set for them.
+/// groups and categories that went past the limit set for them.
 fn over_limit(db: &Db, month: Span) -> Result<Vec<Fact>, String> {
-    let (limits, spent) = (limits(db)?, group_totals(db, month)?);
-    let over = GROUPS.iter().filter_map(|group| {
-        let limit = *limits.get(group.slug)?;
-        let over = spent.get(group.slug)? - limit;
+    let (names, spent) = (Names::load(db)?, category_totals(db, month)?);
+    let mut limits: Vec<(String, i64)> = limits(db)?.into_iter().collect();
+    limits.sort();
+    let over = limits.into_iter().filter_map(|(slug, limit)| {
+        let over = total_in(&spent, &slug) - limit;
         (over > 0).then(|| Fact {
-            id: format!("limit-{}", group.slug),
+            id: format!("limit-{slug}"),
             text: format!(
                 "{}: {} over your {} limit.",
-                group.name,
+                names.title(&slug),
                 money(over),
                 money(limit)
             ),
@@ -133,11 +142,12 @@ fn unusual_groups(db: &Db, month: Span) -> Result<Vec<Fact>, String> {
         "usual"
     };
     let mut facts = Vec::new();
-    for group in GROUPS {
-        let spent = now.get(group.slug).copied().unwrap_or(0);
+    let names = Names::load(db)?;
+    for (slug, name) in names.spending() {
+        let spent = now.get(slug).copied().unwrap_or(0);
         let sum: i64 = earlier
             .iter()
-            .map(|month| month.get(group.slug).unwrap_or(&0))
+            .map(|month| month.get(slug).unwrap_or(&0))
             .sum();
         let usual = sum / earlier.len() as i64;
         let change = spent - usual;
@@ -147,8 +157,7 @@ fn unusual_groups(db: &Db, month: Span) -> Result<Vec<Fact>, String> {
         let direction = if change > 0 { "more" } else { "less" };
         let amount = dollars(change.abs());
         let text = format!(
-            "{}: {} so far, {amount} {direction} than {when}.",
-            group.name,
+            "{name}: {} so far, {amount} {direction} than {when}.",
             dollars(spent)
         );
         let text = if is_part {
@@ -157,7 +166,7 @@ fn unusual_groups(db: &Db, month: Span) -> Result<Vec<Fact>, String> {
             text.replace(" so far", "")
         };
         facts.push(Fact {
-            id: format!("group-{}", group.slug),
+            id: format!("group-{slug}"),
             text,
             score: change.abs(),
         });

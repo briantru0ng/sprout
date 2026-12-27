@@ -11,7 +11,7 @@ use crate::sqlite::Db;
 /// plenty for one household, and it bounds the work after a sync. each can hold as many parts
 pub const MAX_LOANS: usize = 20;
 /// the made-up bank that holds these accounts. it is never synced or listed as a connection
-const BANK: &str = "manual";
+pub const BANK: &str = "manual";
 /// how far back to look for payments to choose from. long enough for a yearly one
 const PAYEE_DAYS: Day = 400;
 /// the most payees to choose from, likely ones first
@@ -295,14 +295,19 @@ pub fn refresh(db: &Db, today: Day) -> Result<(), String> {
     })
 }
 
+/// makes sure the made-up bank is there.
+pub fn add_bank(db: &Db) -> Result<(), String> {
+    let sql = "INSERT INTO items (id, institution_id, name, token, status, created_at)
+        VALUES (?1, ?1, 'Entered by you', '', 'manual', ?2) ON CONFLICT DO NOTHING";
+    db.run(sql, &[BANK.into(), unix_now().into()]).map(|_| ())
+}
+
 /// adds a loan, or replaces one.
 pub fn save(db: &Db, loan: &Loan, today: Day) -> Result<(), String> {
     db.atomic(|| {
         let mut id = loan.id.clone();
         if id.is_empty() {
-            let bank = "INSERT INTO items (id, institution_id, name, token, status, created_at)
-                VALUES (?1, ?1, 'Entered by you', '', 'manual', ?2) ON CONFLICT DO NOTHING";
-            db.run(bank, &[BANK.into(), unix_now().into()])?;
+            add_bank(db)?;
             let account = "INSERT INTO accounts (id, item_id, name, type)
                 VALUES ('loan-' || lower(hex(randomblob(8))), ?, ?, 'loan') RETURNING id";
             let rows = db.rows(account, &[BANK.into(), loan.name.as_str().into()])?;
@@ -352,9 +357,9 @@ pub fn save(db: &Db, loan: &Loan, today: Day) -> Result<(), String> {
 /// forgets a loan and its past balances. its payments go back to how they were sorted before.
 pub fn remove(db: &Db, id: &str) -> Result<(), String> {
     db.atomic(|| {
-        // only one entered by hand, never a bank's own account
-        let sql = "DELETE FROM accounts WHERE id = ? AND item_id = ?";
-        db.run(sql, &[id.into(), BANK.into()])?;
+        // only a loan entered by hand, never a bank's own account or another you added
+        let sql = "DELETE FROM accounts WHERE id = ? AND id IN (SELECT account_id FROM loans)";
+        db.run(sql, &[id.into()])?;
         match_transfers(db)
     })
 }

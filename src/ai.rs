@@ -61,7 +61,7 @@ struct Merchant {
     typical: i64,
 }
 
-/// every spending category slug, yours included. "everything else" stays out, or the model
+/// every spending category slug, with the groups and categories you added. "everything else" stays out, or the model
 /// would put whatever it doesn't know there instead of saying it is unsure. transfers stay out
 /// too, because only you know who the money went to.
 fn slugs(names: &Names) -> impl Iterator<Item = String> {
@@ -77,7 +77,10 @@ fn slugs(names: &Names) -> impl Iterator<Item = String> {
         .all()
         .iter()
         .filter(|own| own.group != TRANSFERS && !is_move(&own.slug) && !is_income(&own.slug));
-    built_in.chain(added.map(|own| own.slug.clone()))
+    let heads = names.heads().iter().filter(|head| !head.is_income);
+    built_in
+        .chain(heads.map(|head| head.slug.clone()))
+        .chain(added.map(|own| own.slug.clone()))
 }
 
 /// the categories explained for the model, one per line.
@@ -376,7 +379,7 @@ fn to_search(answer: &Json, today: Day, names: &Names) -> Option<Search> {
         .iter()
         .filter_map(Json::str)
     {
-        let is_group = GROUPS.iter().any(|group| group.slug == slug);
+        let is_group = names.spending().iter().any(|(group, _)| *group == slug);
         if !is_group
             && (is_move(slug) || is_income(slug) || !slug.contains('.') || !names.is_known(slug))
         {
@@ -409,8 +412,11 @@ pub fn understand(
     today: Day,
     names: &Names,
 ) -> Result<Option<Search>, String> {
-    let groups = GROUPS.iter().map(|group| group.slug.to_string());
-    let choices = groups.clone().chain(slugs(names)).map(Json::from).collect();
+    let groups = names.spending().into_iter();
+    let groups = groups.map(|(slug, _)| slug.to_string());
+    // a group you added is on both lists, and a choice may be there only once
+    let inside = slugs(names).filter(|slug| slug.contains('.'));
+    let choices = groups.clone().chain(inside).map(Json::from).collect();
     let schema = object_of([
         (
             "kind",

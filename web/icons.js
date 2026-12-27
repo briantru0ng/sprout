@@ -20,6 +20,7 @@ const SHAPES = {
   lock: "M5 11h14v9H5zM8 11V8a4 4 0 0 1 8 0v3",
   wallet: "M18 7V4H6a2 2 0 0 0 0 4h14v12H6a2 2 0 0 1-2-2V6M16 14h.01",
   card: "M3 5h18v14H3zM3 10h18M7 15h3",
+  calendar: "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4M8 14h3M13 17h3",
   growth: "M3 17l6-6 4 4 8-9M15 6h6v6",
   moneyin: "M12 4v12M7 11l5 5 5-5M5 20h14",
   moneyout: "M12 16V4M7 9l5-5 5 5M5 20h14",
@@ -63,6 +64,24 @@ const SHAPES = {
   tag: "M4 4h8l8 8-8 8-8-8zM8.5 8.5h.01",
   sliders: "M4 7h9M17 7h3M15 5v4M4 17h3M11 17h9M9 15v4M4 12h12M20 12h.01M18 10v4",
   device: "M3 4h18v12H3zM9 20h6M12 16v4",
+  grip: "M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01",
+  eye: "M2 12c3-5 6-7 10-7s7 2 10 7c-3 5-6 7-10 7s-7-2-10-7M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
+  hidden: "M4 4l16 16M9.5 5.4A10 10 0 0 1 12 5c4 0 7 2 10 7a20 20 0 0 1-3 3.8M6 7.5A18 18 0 0 0 2 12c3 5 6 7 10 7a10 10 0 0 0 4.5-1.1",
+  paw: "M12 12c-3 0-5.5 3-5.5 5.5S9 20 12 20s5.5 0 5.5-2.5S15 12 12 12M5 10.5h.01M9 6h.01M15 6h.01M19 10.5h.01",
+  baby: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M12 4c-2 1-2 3 0 3.5M9 12h.01M15 12h.01M9.5 15.5c1.5 1.3 3.5 1.3 5 0",
+  book: "M12 6c-2-2-5-2-8-2v14c3 0 6 0 8 2 2-2 5-2 8-2V4c-3 0-6 0-8 2zM12 6v14",
+  school: "M2 9l10-5 10 5-10 5zM6 11v5c3 3 9 3 12 0v-5M22 9v6",
+  music: "M9 18V5l11-2v13M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0M20 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0",
+  camera: "M4 7h4l2-3h4l2 3h4v12H4zM12 9.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7",
+  star: "M12 3l2.7 5.8 6.3.8-4.6 4.4 1.2 6.3L12 17.2l-5.6 3.1L7.6 14 3 9.6l6.3-.8z",
+  leaf: "M5 19C4 9 10 4 20 4c0 10-5 16-13 13M5 19l8-8",
+  bike: "M6 13a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7M18 13a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7M6 16.5 9.5 9h6l2.5 7.5M9.5 9 12 16.5l3.5-7.5L14.5 6H17",
+  drink: "M5 4h14l-7 8zM12 12v8M8 20h8",
+  box: "M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8",
+  brush: "M20 4 10 14M10 14c-3 0-4 2-4 4s-1 2-2 2c3 1 8 1 8-4zM17 3l4 4",
+  scissors: "M6 4a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5M6 15a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5M8 8l12 10M8 16 20 6",
+  briefcase: "M3 8h18v12H3zM9 8V5h6v3M3 13h18",
+  globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M3 12h18M12 3c3 3 3.5 6 3.5 9S15 18 12 21c-3-3-3.5-6-3.5-9S9 6 12 3",
   tool: "M14 7a4 4 0 0 1 5-4l-2 3 1 1 3-2a4 4 0 0 1-5 5L8 19a2 2 0 0 1-3-3z",
 };
 
@@ -79,6 +98,27 @@ const CATEGORIES = {
   other: "tag",
 };
 
+/** the drawings to choose from for a group or category, the ones for buttons left out. */
+export const PICTURES = ["home", "sofa", "bolt", "wifi", "food", "cart", "coffee", "drink", "car", "fuel", "bus", "bike", "parking", "plane", "bag", "box", "shirt", "laptop", "phone", "server", "gift", "cash",
+  "wallet", "card", "bank", "piggy", "growth", "briefcase", "moneyin", "moneyout", "receipt", "repeat", "shield", "tool", "fun", "game", "palette", "music", "camera", "ticket", "book", "school", "globe",
+  "heart", "doctor", "pill", "gym", "sparkle", "scissors", "brush", "paw", "baby", "leaf", "star", "sun", "moon", "target", "tag"];
+
+/** the icons and colours you chose, by category or group. */
+const looks = new Map();
+
+/** remembers the chosen looks from the list of categories. */
+export function setLooks(categories) {
+  looks.clear();
+  // a group you added is also its own first category, so the group goes last and wins
+  for (const group of categories) for (const one of [...group.subs, group]) looks.set(one.slug, { icon: one.icon, color: one.color ?? null });
+}
+
+/** what was chosen for a category or group. */
+export const lookOf = (slug) => looks.get(slug) ?? { icon: null, color: null };
+
+/** the group around a category. */
+const around = (slug) => slug.split(".").slice(0, -1).join(".");
+
 /** draws an icon. it is decoration, so the words beside it carry the meaning. */
 export function icon(name) {
   const [picture, path] = ["svg", "path"].map((tag) => document.createElementNS("http://www.w3.org/2000/svg", tag));
@@ -90,13 +130,29 @@ export function icon(name) {
   return picture;
 }
 
-/** the colour class for a category or group. groups added later fall back to grey. */
-export const tint = (slug) => `tint-${slug.split(".")[0]}`;
+/** an icon by name. anything that isn't a drawing is an emoji or letters, shown as they are. */
+export function symbol(name) {
+  if (Object.hasOwn(SHAPES, name)) return icon(name);
+  const text = document.createElement("span");
+  text.className = "emoji";
+  text.setAttribute("aria-hidden", "true");
+  text.textContent = name;
+  return text;
+}
+
+/** the colour class for a category or group. one without a colour is grey. */
+export const tint = (slug) => `tint-${lookOf(slug).color ?? lookOf(around(slug)).color ?? slug.split(".")[0]}`;
+
+/** the name of a category's icon: yours, then its own, then its group's. */
+export function pictureOf(slug) {
+  const group = around(slug);
+  return lookOf(slug).icon ?? CATEGORIES[slug] ?? lookOf(group).icon ?? CATEGORIES[slug.split(".")[0]] ?? "tag";
+}
 
 /** a category's icon in a circle of its group's colour. */
 export function chip(slug) {
   const circle = document.createElement("span");
   circle.className = `chip ${tint(slug)}`;
-  circle.append(icon(CATEGORIES[slug] ?? CATEGORIES[slug.split(".")[0]] ?? "receipt"));
+  circle.append(symbol(pictureOf(slug)));
   return circle;
 }

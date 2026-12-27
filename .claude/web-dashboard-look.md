@@ -7,6 +7,7 @@ pages down the left and white cards on the right.
 ## Where it lives
 - `web/index.html`: the side bar and the category picker
 - `web/style.css`: every colour, light and dark, as variables at the top
+- `web/layout.js`: the cards you can move, see `page-layout-editing.md`
 - `web/icons.js`: the icons, and which one each category gets
 - `web/app.js`: the pages. `flowColumns` and `drawFlow` make the cash flow picture, and
   `drawHistory` the month by month columns
@@ -55,4 +56,4 @@ pages down the left and white cards on the right.
 - only pages with real data behind them get a place in the side bar. settings sits below them, and the local ai
   page is there only while its server answers. hidden pages keep their place when the others are dragged
 
-_Updated: 2026-12-26_
+_Updated: 2026-12-27_

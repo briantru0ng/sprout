@@ -6,7 +6,7 @@ debt, and how each has moved over time.
 
 ## Where it lives
 - `src/worth.rs`: sorts accounts into kinds and answers `/api/worth`
-- `web/app.js`: `worth`, `drawWorth` for the line, `makeup`, `bars` and `pie` for the split, `holdings`
+- `web/app.js`: `worth`, `drawWorth` for the line, which the forecast page draws with too, `makeup`, `bars` and `pie` for the split, `holdings`
 - `src/demo.rs`: `record_past` makes up older balances
 - `tests/test_worth.py`: coverage
 
@@ -22,7 +22,7 @@ debt, and how each has moved over time.
 - starting earlier would make a newly added account look like a gain
 - debts stay out of the split, because a pie can't show a negative slice
 - the pie is a ring with its total in the middle, drawn in colour order. that order was checked for colour blindness, so keep it
-- plaid is asked only for transactions, so there are balances but no single stocks, and growth
+- plaid is never asked for investments, so there are balances but no single stocks, and growth
   can't be told apart from deposits
 
 _Updated: 2026-12-26_

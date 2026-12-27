@@ -65,7 +65,7 @@ class FakePlaid:
             return 400, {"error_code": "INVALID_ACCESS_TOKEN", "error_message": "wrong plaid account"}
         if item in self.errors:
             return 400, {"error_code": self.errors[item], "error_message": "the bank said no"}
-        if path == "/accounts/get":
+        if path in ("/accounts/get", "/accounts/balance/get"):
             return 200, {"accounts": self.accounts[item]}
         if path == "/item/remove":
             return 200, {"request_id": "x"}

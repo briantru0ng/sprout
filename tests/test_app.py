@@ -2,10 +2,12 @@
 from fake_plaid import TODAY, FakePlaid, account, tx
 from authenticator import code
 from http.client import HTTPConnection
+from urllib.parse import quote
 from subprocess import PIPE, STDOUT, Popen, run
 from collections.abc import Iterator
 from json import dumps, loads
 from time import sleep, time
+from datetime import timedelta
 from pathlib import Path
 from socket import socket
 from typing import Any
@@ -395,6 +397,35 @@ def test_nightly_run_happens_by_itself(app: App) -> None:
         sleep(0.1)
     assert len(recent(app)) == 1
     assert app.sql("SELECT COUNT(*) FROM meta WHERE key = 'nightly'") == [(1,)]
+
+
+def test_dates_amounts_categories_and_sorting(app: App) -> None:
+    """each filter narrows the list and the total together, and every order is whole."""
+    app.plaid.add("visabank", added=[
+        tx("a", "visa", 5, 1, "banana", "FOOD_AND_DRINK_COFFEE"),
+        tx("b", "visa", 40.5, 400, "Cherry", "FOOD_AND_DRINK_GROCERIES"),
+        tx("c", "visa", -20, 200, "Apple", "FOOD_AND_DRINK_GROCERIES")])
+    app.connect("visabank", ["3333"])
+    day = lambda ago: (TODAY - timedelta(days=ago)).isoformat()
+    every = f"from={day(400)}"
+
+    def ids(query: str) -> str:
+        return "".join(line["id"] for line in app.get(f"/api/activity?{query}")["lines"])
+
+    # both ends count, and either can stay open
+    assert ids(every) == "acb"
+    assert ids(f"from={day(400)}&to={day(200)}") == "cb"
+    assert ids(f"to={day(201)}") == "b"
+    assert ids(f"q=an&to={day(2)}") == ""
+    # amounts go by size, so a refund fits too
+    assert ids(f"{every}&min=20") == "cb"
+    assert ids(f"{every}&min=5&max=20.00") == "ac"
+    assert ids(f"{every}&max=40.49") == "ac"
+    assert ids(f"{every}&group=food&category=food.coffee") == "a"
+    assert app.get(f"/api/activity?{every}&min=20")["spent"] == 2050
+    orders = {"oldest": "bca", "largest": "bca", "smallest": "acb", "name": "cab", "day; DROP TABLE x": "acb"}
+    for name, order in orders.items():
+        assert ids(f"{every}&sort={quote(name)}") == order, name
 
 
 def test_search_filters_and_csv(app: App) -> None:

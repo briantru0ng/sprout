@@ -19,6 +19,7 @@ gives each family member a private space on the same server, which they set up t
 - replacing an authenticator in the browser takes a session and a code from the old one
 - plaid keys are saved only after plaid accepts them, and never sent back to the page
 - the client id can't change while banks are connected, because their tokens belong to it
+- forecast plans and accounts entered by hand are per space too, and a space can start with accounts by hand before it has plaid keys
 - each space picks its own local model on the settings page, starting from the one in `.env`
 
 ## Constraints & decisions
@@ -30,4 +31,4 @@ gives each family member a private space on the same server, which they set up t
 - one sync and one csv at a time across all spaces, or memory could run out
 - whoever has root can read every space. the first visit says so
 
-_Updated: 2026-12-26_
+_Updated: 2026-12-27_

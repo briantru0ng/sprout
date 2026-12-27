@@ -3,13 +3,15 @@
 use crate::session::{
     self, Attempt, DEMO_CODE, Setup, has_demo_code, is_enrolled, is_signed_in, sign_in, sign_out,
 };
-use crate::plaid::{Access, PlaidError, exchange, link_token, redirect_uri, remove};
-use crate::categories::{GROUPS, is_income, is_income_sql, is_move};
+use crate::plaid::{Access, HEALTH_EQUITY, PlaidError, exchange, link_token, redirect_uri, remove};
+use crate::categories::{is_income, is_income_sql, is_move};
 use crate::store::{match_transfers, meta, set_meta, set_subtype};
 use crate::loans::{self, Loan, MAX_LOANS};
-use crate::own::{MAX_OWN, Names, is_choice};
+use crate::held::{self, Held, MAX_HELD, MAX_MONTHLY, Monthly, Size};
+use crate::own::{COLORS, MAX_HEADS, MAX_OWN, Names, is_choice};
 use crate::goals::{self, Goal, MAX_GOALS, Part};
-use crate::date::{local_now, parse, unix_now};
+use crate::forecast::{self, Change, Event, MAX_EVENTS, MAX_PLANS, MAX_YEARS, Plan};
+use crate::date::{Day, local_now, parse, to_ymd, unix_now};
 use crate::http::{Request, Response};
 use crate::crypto::{from_hex, open, seal, to_hex};
 use crate::json::{Json, obj};
@@ -51,8 +53,14 @@ const MAX_RATE: i64 = 100_000;
 /// payments older than this aren't in the bank's history, so an older balance would be too high
 const MAX_LOAN_DAYS: i64 = 730;
 
+/// ten years back is plenty for an old balance, and stops a mistyped year
+const MAX_HELD_DAYS: i64 = 3650;
+
 /// a goal's, loan's or category's name has to fit on a phone
 const MAX_NAME: usize = 40;
+
+/// the name of a drawing, or an emoji, which can take several characters
+const MAX_ICON: usize = 20;
 
 /// only /connect may load plaid's sign-in. that page shares our address, so its scripts are
 /// held to the linking requests by the path at the end of LINKING, and `isolated` keeps
@@ -245,6 +253,8 @@ fn route(spaces: &Spaces, request: &Request) -> Response {
         ("GET", "/connect") => page(&app.config, include_str!("../web/connect.html")),
         ("GET", "/app.js") => Response::new(200, SCRIPT, include_str!("../web/app.js")),
         ("GET", "/icons.js") => Response::new(200, SCRIPT, include_str!("../web/icons.js")),
+        ("GET", "/dom.js") => Response::new(200, SCRIPT, include_str!("../web/dom.js")),
+        ("GET", "/layout.js") => Response::new(200, SCRIPT, include_str!("../web/layout.js")),
         ("GET", "/theme.js") => Response::new(200, SCRIPT, include_str!("../web/theme.js")),
         ("GET", "/connect.js") => Response::new(200, SCRIPT, include_str!("../web/connect.js")),
         ("GET", "/style.css") => Response::new(
@@ -442,10 +452,11 @@ fn read(app: &App, request: &Request) -> Answer {
         "/api/plan" => Ok(plan::plan(&app.db(), today)?),
         "/api/trends" => Ok(trends(&app.db(), today)?),
         "/api/worth" => Ok(worth(&app.db(), request, today)?),
-        "/api/accounts" => accounts(app),
+        "/api/accounts" => accounts(app, today),
         "/api/ai" => Ok(ai_status(app)),
         "/api/categories" => Ok(report::categories(&app.db())?),
         "/api/goals" => Ok(goals::goals(&app.db(), today)?),
+        "/api/forecast" => Ok(forecast::forecast(&app.db(), today)?),
         "/api/loans" => Ok(loans::loans(&app.db(), today)?),
         "/api/loan/payees" => Ok(loans::payees(&app.db(), today)?),
         "/api/link/pending" => pending_link(app),
@@ -463,11 +474,19 @@ fn write(app: &Arc<App>, request: &Request) -> Answer {
         "/api/category" => set_category(app, &body),
         "/api/category/save" => save_category(app, &body),
         "/api/category/remove" => remove_category(app, &body),
+        "/api/group/save" => save_head(app, &body),
+        "/api/group/remove" => remove_head(app, &body),
+        "/api/look" => set_look(app, &body),
         "/api/goal" => save_goal(app, &body),
         "/api/goal/remove" => remove_goal(app, &body),
+        "/api/forecast" => save_plan(app, &body),
+        "/api/forecast/remove" => remove_plan(app, &body),
+        "/api/forecast/accounts" => skip_accounts(app, &body),
         "/api/loan" => save_loan(app, &body),
         "/api/loan/remove" => remove_loan(app, &body),
         "/api/limit" => set_limit(app, &body),
+        "/api/account" => save_held(app, &body),
+        "/api/account/remove" => remove_held(app, &body),
         "/api/account/type" => set_type(app, &body),
         "/api/transfer" => decide_transfer(app, &body),
         "/api/guesses" => accept_guesses(app, &body),
@@ -482,7 +501,7 @@ fn write(app: &Arc<App>, request: &Request) -> Answer {
 }
 
 /// the accounts, and whether this space can connect more.
-fn accounts(app: &App) -> Answer {
+fn accounts(app: &App, today: Day) -> Answer {
     let keys = obj([
         // only ever whether they're there. the keys themselves never leave the server
         ("ready", app.access()?.is_some().into()),
@@ -490,7 +509,7 @@ fn accounts(app: &App) -> Answer {
         ("env", app.config.plaid_env.as_str().into()),
         ("redirect", redirect_uri(&app.config).into()),
     ]);
-    let mut answer = report::accounts(&app.db())?;
+    let mut answer = report::accounts(&app.db(), today)?;
     if let Json::Obj(parts) = &mut answer {
         parts.push(("plaid".to_string(), keys));
     }
@@ -528,7 +547,7 @@ fn save_keys(app: &App, body: &Json) -> Answer {
         secret: secret.to_string(),
     };
     // asking for a sign-in shows both a wrong key and an address that isn't allowed yet
-    link_token(&access, None)?;
+    link_token(&access, None, false)?;
     app.save_access(&access)?;
     // a sign-in begun with the old keys can't be finished with these
     app.db().run("DELETE FROM meta WHERE key = 'link'", &[])?;
@@ -664,7 +683,7 @@ fn save_category(app: &App, body: &Json) -> Answer {
         return Ok(obj([("slug", own.slug.as_str().into())]));
     }
     let group = field(body, "group")?;
-    if !own::is_group(group) {
+    if !names.is_group(group) {
         return refuse(400, "That group doesn't exist.");
     }
     if names.is_taken(group, name, None) {
@@ -688,6 +707,71 @@ fn remove_category(app: &App, body: &Json) -> Answer {
         return refuse(404, "That category is gone. Reload the page.");
     };
     own::remove(&db, own)?;
+    Ok(obj([("ok", true.into())]))
+}
+
+/// adds a group of your own, or renames one. what it counts as is set once, because changing it
+/// would move old purchases between spending and income.
+fn save_head(app: &App, body: &Json) -> Answer {
+    let name = typed_name(body)?;
+    let db = app.db();
+    let names = Names::load(&db)?;
+    let id = body.get("id").int();
+    if names.is_head_taken(name, id) {
+        return refuse(409, "There's already a group with this name.");
+    }
+    if let Some(id) = id {
+        let Some(head) = names.heads().iter().find(|head| head.id == id) else {
+            return refuse(404, "That group is gone. Reload the page.");
+        };
+        own::rename_head(&db, id, name)?;
+        return Ok(obj([("slug", head.slug.as_str().into())]));
+    }
+    if names.heads().len() >= MAX_HEADS {
+        return refuse(
+            409,
+            "You've added 12 groups, which is the most there can be. Remove one first.",
+        );
+    }
+    let slug = own::add_head(&db, name, body.get("is_income").is_true())?;
+    Ok(obj([("slug", slug.into())]))
+}
+
+/// removes a group you added and the categories in it.
+fn remove_head(app: &App, body: &Json) -> Answer {
+    let db = app.db();
+    let names = Names::load(&db)?;
+    let id = body.get("id").int();
+    let Some(head) = names.heads().iter().find(|head| Some(head.id) == id) else {
+        return refuse(404, "That group is gone. Reload the page.");
+    };
+    own::remove_head(&db, &names, head)?;
+    Ok(obj([("ok", true.into())]))
+}
+
+/// keeps the icon for a group or category, and the colour of a group you added. the built-in
+/// colours stay, because they were checked next to each other.
+fn set_look(app: &App, body: &Json) -> Answer {
+    let slug = field(body, "slug")?;
+    let db = app.db();
+    let names = Names::load(&db)?;
+    if !names.is_group(slug) && !names.is_known(slug) {
+        return refuse(400, "That category doesn't exist.");
+    }
+    let icon = body.get("icon").str().map(str::trim);
+    let icon = icon.filter(|icon| !icon.is_empty());
+    if icon.is_some_and(|icon| icon.chars().count() > MAX_ICON || icon.contains(char::is_control)) {
+        return refuse(
+            400,
+            "An icon can be one of the drawings, an emoji or two letters.",
+        );
+    }
+    let color = body.get("color").str();
+    let is_own = names.heads().iter().any(|head| head.slug == slug);
+    if color.is_some_and(|color| !is_own || !COLORS.contains(&color)) {
+        return refuse(400, "That color can't be used here.");
+    }
+    own::set_look(&db, slug, icon, color)?;
     Ok(obj([("ok", true.into())]))
 }
 
@@ -757,6 +841,145 @@ fn save_goal(app: &App, body: &Json) -> Answer {
     };
     if !goals::save(&db, id, &goal)? {
         return refuse(404, "That goal is gone. Reload the page.");
+    }
+    Ok(obj([("ok", true.into())]))
+}
+
+/// a number that has to be in a range.
+fn within(body: &Json, name: &str, least: i64, most: i64, refusal: &str) -> Result<i64, Refusal> {
+    match body.get(name).int() {
+        Some(number) if (least..=most).contains(&number) => Ok(number),
+        _ => refuse(400, refusal),
+    }
+}
+
+/// the same, or nothing when it was left empty.
+fn maybe_within(
+    body: &Json,
+    name: &str,
+    least: i64,
+    most: i64,
+    refusal: &str,
+) -> Result<Option<i64>, Refusal> {
+    match body.get(name) {
+        Json::Null => Ok(None),
+        _ => within(body, name, least, most, refusal).map(Some),
+    }
+}
+
+/// one event of a plan.
+fn plan_event(body: &Json, this_year: i64) -> Result<Event, Refusal> {
+    const AMOUNT: &str = "An amount must be between $0.01 and $100,000,000.";
+    const YEAR: &str = "Pick a year within the next 80.";
+    // an older one stays with its plan, though it no longer changes anything
+    let oldest = this_year - MAX_YEARS;
+    let start = within(body, "start", oldest, this_year + MAX_YEARS, YEAR)?;
+    let until = || {
+        let words = "The last year can't be before the first.";
+        maybe_within(body, "until", start, this_year + MAX_YEARS, words)
+    };
+    let amount = || match within(body, "amount", -MAX_TARGET, MAX_TARGET, AMOUNT)? {
+        0 => refuse(400, AMOUNT),
+        cents => Ok(cents),
+    };
+    let change = match field(body, "kind")? {
+        "work" => Change::Work {
+            share: within(body, "share", 1, 100, "Enter 1 to 100% of your income.")?,
+            until: until()?,
+        },
+        "yearly" => Change::Yearly {
+            amount: amount()?,
+            until: until()?,
+        },
+        "once" => Change::Once { amount: amount()? },
+        "home" => {
+            let price = within(body, "amount", 1, MAX_TARGET, AMOUNT)?;
+            let words = "The down payment can't be more than the price.";
+            Change::Home {
+                price,
+                down: within(body, "down", 0, price, words)?,
+                rate: within(body, "rate", 0, 20_000, "A loan's rate must be 0 to 20%.")?,
+                years: within(body, "years", 1, 40, "A loan can run 1 to 40 years.")?,
+            }
+        }
+        _ => return refuse(400, "Pick what kind of event it is."),
+    };
+    Ok(Event {
+        name: typed_name(body)?.to_string(),
+        start,
+        change,
+    })
+}
+
+/// adds a forecast plan, or replaces one with all its events.
+fn save_plan(app: &App, body: &Json) -> Answer {
+    const GROWTH: &str = "Growth must be 0 to 15% a year.";
+    const AMOUNT: &str = "An amount must be between $0 and $100,000,000.";
+    let this_year = to_ymd(local_now().0).0;
+    let mut events = Vec::new();
+    for event in body.get("events").items() {
+        events.push(plan_event(event, this_year)?);
+    }
+    if events.len() > MAX_EVENTS {
+        return refuse(400, "A plan can have up to 20 events.");
+    }
+    let plan = Plan {
+        id: body.get("id").int(),
+        name: typed_name(body)?.to_string(),
+        growth: within(body, "growth", 0, 15_000, GROWTH)?,
+        cash_growth: within(body, "cash_growth", 0, 15_000, GROWTH)?,
+        home_growth: within(body, "home_growth", 0, 15_000, GROWTH)?,
+        inflation: within(body, "inflation", 0, 10_000, "Inflation must be 0 to 10%.")?,
+        loan_rate: within(
+            body,
+            "loan_rate",
+            0,
+            20_000,
+            "A loan's rate must be 0 to 20%.",
+        )?,
+        tax: within(body, "tax", 0, 50_000, "Tax must be 0 to 50%.")?,
+        end_age: within(body, "end_age", 30, 120, "A plan can end at age 30 to 120.")?,
+        paycheck: within(body, "paycheck", 0, MAX_TARGET, AMOUNT)?,
+        income: maybe_within(body, "income", 0, MAX_TARGET, AMOUNT)?,
+        costs: maybe_within(body, "costs", 0, MAX_TARGET, AMOUNT)?,
+        keep: maybe_within(body, "keep", 0, MAX_TARGET, AMOUNT)?,
+        events,
+    };
+    let words = "Enter the four digits of the year you were born, or leave it empty.";
+    let born = maybe_within(body, "born", this_year - 120, this_year, words)?;
+    let db = app.db();
+    if plan.id.is_none() && forecast::plans(&db)?.len() >= MAX_PLANS {
+        return refuse(
+            409,
+            "You have 4 plans, which is the most there can be. Remove one first.",
+        );
+    }
+    match forecast::save(&db, &plan, born)? {
+        Some(id) => Ok(obj([("id", id.into())])),
+        None => refuse(404, "That plan is gone. Reload the page."),
+    }
+}
+
+/// removes a forecast plan.
+fn remove_plan(app: &App, body: &Json) -> Answer {
+    let Some(id) = body.get("id").int() else {
+        return refuse(400, "The request was missing something.");
+    };
+    forecast::remove(&app.db(), id)?;
+    Ok(obj([("ok", true.into())]))
+}
+
+/// chooses which accounts every forecast leaves out.
+fn skip_accounts(app: &App, body: &Json) -> Answer {
+    let off = match body.get("off") {
+        Json::Arr(list) => list.iter().map(Json::str).collect::<Option<Vec<&str>>>(),
+        _ => None,
+    };
+    let Some(off) = off else {
+        return refuse(400, "The request was missing something.");
+    };
+    if !forecast::skip(&app.db(), &off)? {
+        return refuse(400, "One of those accounts is gone. Reload the page.");
     }
     Ok(obj([("ok", true.into())]))
 }
@@ -873,11 +1096,120 @@ fn remove_loan(app: &App, body: &Json) -> Answer {
     Ok(obj([("ok", true.into())]))
 }
 
-/// sets or removes a group's monthly limit.
+/// one thing that comes or goes every month in an account entered by hand.
+fn held_monthly(one: &Json) -> Result<Monthly, Refusal> {
+    let name = one.get("name").str().unwrap_or_default().trim();
+    if name.chars().count() > MAX_NAME || name.contains(char::is_control) {
+        return refuse(400, "A name can have up to 40 characters.");
+    }
+    let day = match one.get("day").int() {
+        // the end of the month can be named too, up to five days before it's over
+        Some(day) if (1..=31).contains(&day) || (-5..=-1).contains(&day) => day,
+        _ => return refuse(400, "A monthly change needs a day of the month."),
+    };
+    let size = match (one.get("rate"), one.get("of").str()) {
+        (Json::Null, _) => match one.get("amount").int() {
+            Some(cents) if cents != 0 && (-MAX_LIMIT..=MAX_LIMIT).contains(&cents) => {
+                Size::Set(cents)
+            }
+            _ => return refuse(400, "A monthly change needs an amount up to $1,000,000."),
+        },
+        (rate, of) => match rate.int() {
+            Some(rate) if rate != 0 && (-MAX_RATE..=MAX_RATE).contains(&rate) => match of {
+                Some(account) => Size::Of(account.to_string(), rate),
+                None => Size::Yearly(rate),
+            },
+            _ => return refuse(400, "A rate must be between -100% and 100%, and not 0."),
+        },
+    };
+    Ok(Monthly {
+        name: name.to_string(),
+        size,
+        day,
+    })
+}
+
+/// adds an account by hand, or changes one.
+fn save_held(app: &App, body: &Json) -> Answer {
+    let name = typed_name(body)?;
+    let kind = field(body, "kind")?;
+    if !held::is_kind(kind) {
+        return refuse(400, "Pick what kind of account it is.");
+    }
+    let id = body.get("id").str().unwrap_or_default();
+    let balance = match body.get("balance") {
+        // only a rename. without this it would look like you checked the balance today
+        Json::Null if !id.is_empty() => None,
+        balance => {
+            let cents = match balance.int() {
+                Some(cents) if (0..=MAX_TARGET).contains(&cents) => cents,
+                _ => return refuse(400, "A balance must be between $0 and $100,000,000."),
+            };
+            let today = local_now().0;
+            match body.get("as_of").str().and_then(parse) {
+                Some(day) if (today - MAX_HELD_DAYS..=today).contains(&day) => Some((day, cents)),
+                _ => return refuse(400, "Pick a date in the last ten years."),
+            }
+        }
+    };
+    let mut monthly = Vec::new();
+    for one in body.get("monthly").items() {
+        monthly.push(held_monthly(one)?);
+    }
+    if monthly.len() > MAX_MONTHLY {
+        return refuse(400, "An account can have up to 10 monthly changes.");
+    }
+    let db = app.db();
+    let known = held::all(&db)?;
+    if !id.is_empty() && !known.iter().any(|known| known == id) {
+        return refuse(404, "That account is gone. Reload the page.");
+    }
+    if id.is_empty() && known.len() >= MAX_HELD {
+        return refuse(
+            409,
+            "You've added 20 accounts, which is the most there can be. Remove one first.",
+        );
+    }
+    for one in &monthly {
+        if let Size::Of(account, _) = &one.size {
+            let sql = "SELECT 1 FROM accounts WHERE id = ?1 AND id <> ?2
+                AND type NOT IN ('credit', 'loan')";
+            if db
+                .rows(sql, &[account.as_str().into(), id.into()])?
+                .is_empty()
+            {
+                return refuse(400, "A fee can't go by that account. Pick another one.");
+            }
+        }
+    }
+    let account = Held {
+        id,
+        name,
+        kind,
+        balance,
+        monthly,
+    };
+    held::save(&db, &account, local_now().0)?;
+    Ok(obj([("ok", true.into())]))
+}
+
+/// removes an account entered by hand, never a bank's own.
+fn remove_held(app: &App, body: &Json) -> Answer {
+    let id = field(body, "id")?;
+    let db = app.db();
+    if !held::all(&db)?.iter().any(|known| known == id) {
+        return refuse(404, "That account is gone. Reload the page.");
+    }
+    held::remove(&db, id)?;
+    Ok(obj([("ok", true.into())]))
+}
+
+/// sets or removes the monthly limit of a group or of one category.
 fn set_limit(app: &App, body: &Json) -> Answer {
     let group = field(body, "group")?;
-    if !GROUPS.iter().any(|known| known.slug == group) {
-        return refuse(400, "That group doesn't exist.");
+    let db = app.db();
+    if !Names::load(&db)?.can_limit(group) {
+        return refuse(400, "A limit needs a spending group or category.");
     }
     let amount = match body.get("amount") {
         Json::Null => None,
@@ -886,7 +1218,7 @@ fn set_limit(app: &App, body: &Json) -> Answer {
             _ => return refuse(400, "A limit must be between $0.01 and $1,000,000."),
         },
     };
-    plan::set_limit(&app.db(), group, amount)?;
+    plan::set_limit(&db, group, amount)?;
     Ok(obj([("ok", true.into())]))
 }
 
@@ -1060,11 +1392,13 @@ fn start_link(app: &App, body: &Json) -> Answer {
     } else {
         Some(stored_token(app, item)?)
     };
-    let token = link_token(&need_access(app)?, existing.as_deref())?;
+    let is_balance = item.is_empty() && body.get("only").str() == Some("balance");
+    let token = link_token(&need_access(app)?, existing.as_deref(), is_balance)?;
     // kept here so the sign-in can resume after the bank sends the browser back
     let pending = obj([
         ("token", token.as_str().into()),
         ("bank", item.into()),
+        ("balance", is_balance.into()),
         ("until", (unix_now() + LINK_LIFETIME).into()),
     ]);
     set_meta(&app.db(), "link", &pending.to_string())?;
@@ -1093,6 +1427,14 @@ fn finish_link(app: &Arc<App>, body: &Json) -> Answer {
     let link = stored_link(app)?;
     let repaired = link.get("bank").str().unwrap_or_default();
     let item = if repaired.is_empty() {
+        // plaid can't limit that sign-in to one place, so anything else is turned away here
+        let is_health = body.get("institution_id").str() == Some(HEALTH_EQUITY);
+        if link.get("balance").is_true() && !is_health {
+            return refuse(
+                400,
+                "That sign-in is only for HealthEquity. Use Connect a bank for the others.",
+            );
+        }
         add_bank(app, body)?
     } else {
         let sql = "UPDATE items SET status = 'ok', error = '' WHERE id = ?";

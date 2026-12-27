@@ -1,12 +1,13 @@
 //! pulls new data from plaid, nightly and on request.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
-use crate::plaid::{Access, PlaidError, accounts, changes};
+use crate::plaid::{Access, Changes, HEALTH_EQUITY, PlaidError, accounts, changes, live_accounts};
 use crate::store::{meta, save_sync, set_meta};
 use crate::date::{local_now, unix_now};
 use std::time::{Duration, Instant};
 use crate::config::Config;
 use crate::loans::refresh;
+use crate::held;
 use crate::ollama::{NO_ANSWER, Ollama};
 use crate::json::{Json, obj};
 use crate::crypto::{open, seal};
@@ -235,14 +236,14 @@ impl App {
     /// the sync itself. the caller holds the turn.
     fn sync_now(&self, only: Option<&str>) -> Result<Outcome, String> {
         let items = self.db().rows(
-            "SELECT id, name, token, cursor FROM items
+            "SELECT id, name, token, cursor, institution_id FROM items
                 WHERE status NOT IN ('disconnected', 'manual') AND (?1 IS NULL OR id = ?1) ORDER BY created_at",
             &[only.into()],
         )?;
         let mut outcome = Outcome::default();
         for row in &items {
             let (id, name) = (row.text(0), row.text(1));
-            match self.sync_item(&id, &row.text(2), &row.text(3)) {
+            match self.sync_item(&id, &row.text(2), &row.text(3), &row.text(4)) {
                 Ok(count) => {
                     outcome.updated += 1;
                     println!("✅ SYNC: {name} has {count} new or changed transactions");
@@ -267,12 +268,19 @@ impl App {
         }
         // after the banks, so new payments count. it also adds the day's interest
         refresh(&self.db(), local_now().0)?;
+        held::refresh(&self.db(), local_now().0)?;
         Ok(outcome)
     }
 
     /// syncs one connection. the database is only locked for the final save, so pages
     /// keep loading while plaid is slow.
-    fn sync_item(&self, id: &str, token: &str, cursor: &str) -> Result<usize, PlaidError> {
+    fn sync_item(
+        &self,
+        id: &str,
+        token: &str,
+        cursor: &str,
+        institution: &str,
+    ) -> Result<usize, PlaidError> {
         let local = |message: String| PlaidError {
             code: "LOCAL".into(),
             message,
@@ -283,8 +291,16 @@ impl App {
         } else {
             let access = self.access().map_err(local)?;
             let access = access.ok_or_else(|| local("no plaid keys are saved".into()))?;
-            let changed = changes(&access, &token, cursor)?;
-            (changed, accounts(&access, &token)?)
+            if institution == HEALTH_EQUITY {
+                let nothing = Changes {
+                    complete: true,
+                    ..Changes::default()
+                };
+                (nothing, live_accounts(&access, &token)?)
+            } else {
+                let changed = changes(&access, &token, cursor)?;
+                (changed, accounts(&access, &token)?)
+            }
         };
         let (today, now) = (local_now().0, unix_now());
         save_sync(&self.db(), id, &balances, &changed, today, now).map_err(local)?;

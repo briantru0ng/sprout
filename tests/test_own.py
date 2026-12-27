@@ -56,6 +56,65 @@ def test_bad_categories_are_refused(app: App) -> None:
     app.post("/api/category/remove", {"id": 99}, expect=404)
 
 
+def test_added_group_counts_like_a_built_in_one(app: App) -> None:
+    """spending and limits reach it and its categories, and removing it undoes all of that."""
+    app.plaid.add("visabank", added=[tx("a", "visa", 30, 0, "Vet", "MEDICAL_VETERINARY_SERVICES"), tx("b", "visa", 12, 0, "Pet Shop", "GENERAL_MERCHANDISE_PET_SUPPLIES")])
+    both(app)
+    pets = app.post("/api/group/save", {"name": "Pets"})["slug"]
+    toys = app.post("/api/category/save", {"name": "Toys", "group": pets})["slug"]
+    app.post("/api/category", {"ids": ["a"], "category": pets, "always": True})
+    app.post("/api/category", {"ids": ["b"], "category": toys})
+    [found] = [g for g in app.get("/api/home")["groups"] if g["slug"] == pets]
+    assert (found["name"], found["total"], [sub["name"] for sub in found["subs"]]) == ("Pets", 4200, ["Pets", "Toys"])
+    assert app.get(f"/api/activity?group={pets}")["spent"] == 4200
+    assert app.get(f"/api/activity?group={pets}&category={pets}")["spent"] == 3000
+    app.post("/api/limit", {"group": pets, "amount": 4000})
+    app.post("/api/limit", {"group": toys, "amount": 9000})
+    assert "Pets: $2.00 over your $40.00 limit." in app.get("/api/home")["insights"]["facts"]
+    csv = app.raw("GET", "/api/export.csv", app.owner())[1]
+    assert '"pets",spend' in csv and '"pets.toys",spend' in csv
+    [group] = [g for g in app.get("/api/categories") if g["slug"] == pets]
+    app.post("/api/group/save", {"id": group["own"], "name": "Animals"})
+    assert {g["name"] for g in app.get("/api/plan")["groups"]} >= {"Animals", "Toys"}
+    app.post("/api/look", {"slug": toys, "icon": "gift"})
+    app.post("/api/group/remove", {"id": group["own"]})
+    assert app.sql("SELECT id, category FROM ledger ORDER BY id") == [("a", "health.doctor"), ("b", "shopping.general")]
+    for table in ["limits", "looks", "rules", "own_categories", "own_groups"]:
+        assert app.sql(f"SELECT * FROM {table}") == [], table
+    assert app.post("/api/group/save", {"name": "Pets"})["slug"] != pets
+
+
+def test_added_group_for_money_in(app: App) -> None:
+    """what is filed there is income, shown apart from the rest, and never spending."""
+    app.plaid.add("checkingbank", added=[tx("a", "chk", -300, 0, "Client", "TRANSFER_IN_DEPOSIT"), tx("p", "chk", -200, 0, "Employer", "INCOME_SALARY")])
+    both(app)
+    side = app.post("/api/group/save", {"name": "Side work", "is_income": True})["slug"]
+    app.post("/api/category", {"ids": ["a"], "category": side})
+    home = app.get("/api/home")
+    assert (home["income"], home["spent"], home["groups"]) == (50000, 0, [])
+    assert [(part["name"], part["total"]) for part in home["earned"]] == [("Income", 20000), ("Side work", 30000)]
+    assert app.get(f"/api/activity?group={side}")["income"] == 30000
+    assert app.get("/api/activity?group=income")["income"] == 50000
+    app.post("/api/limit", {"group": side, "amount": 100}, expect=400)
+
+
+def test_bad_groups_and_looks_are_refused(app: App) -> None:
+    """names are new, and a look needs a real category and a colour that is allowed."""
+    pets = app.post("/api/group/save", {"name": "Pets"})["slug"]
+    for body, status in [({"name": "pets"}, 409), ({"name": "shopping"}, 409), ({"name": "Money in"}, 409), ({"name": " "}, 400), ({"name": "X", "id": 99}, 404)]:
+        app.post("/api/group/save", body, expect=status)
+    app.post("/api/category/save", {"name": "pets", "group": pets}, expect=409)
+    app.post("/api/group/remove", {"id": 99}, expect=404)
+    app.post("/api/look", {"slug": pets, "icon": "\U0001f436", "color": "cyan"})
+    app.post("/api/look", {"slug": "food", "icon": "cart"})
+    for body in [{"slug": "nope", "icon": "cart"}, {"slug": "food", "color": "cyan"}, {"slug": pets, "color": "red"}, {"slug": pets, "icon": "x" * 21}]:
+        app.post("/api/look", body, expect=400)
+    looks = {g["slug"]: (g["icon"], g["color"]) for g in app.get("/api/categories")}
+    assert (looks[pets], looks["food"], looks["home"]) == (("\U0001f436", "cyan"), ("cart", None), (None, None))
+    app.post("/api/look", {"slug": "food", "icon": None})
+    assert app.sql("SELECT slug FROM looks") == [(pets,)]
+
+
 def test_goal_adds_up_its_accounts(app: App) -> None:
     """progress is what the accounts hold, and the pace is how fast they grew."""
     both(app)

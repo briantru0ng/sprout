@@ -56,7 +56,7 @@ The key is new each time, so empty that folder before running it again.
 ## Where things are
 
 - `src/main.rs` starts everything. `src/api.rs` holds the routes, `src/http.rs` the server.
-- `src/store.rs` has the tables and the `ledger` view. `src/report.rs` has the totals, `src/plan.rs` limits and bills, `src/trends.rs` the long view.
+- `src/store.rs` has the tables and the `ledger` view. `src/report.rs` has the totals, `src/plan.rs` limits and bills, `src/trends.rs` the long view, `src/forecast.rs` the years ahead.
 - `src/sync.rs` and `src/plaid.rs` fetch data. `src/sync.rs` also has `Spaces`, which gives each login its own `App`. `src/demo.rs` makes it up.
 - `web/` is plain HTML, CSS and JavaScript, compiled into the binary. Rebuild to see a change.
 - `.claude/*.md` has one short note per feature, with the reasons behind it. Read the ones that match your task, and update them when behavior changes.
@@ -64,7 +64,7 @@ The key is new each time, so empty that folder before running it again.
 ## Rules that must hold
 
 - Every total reads the `ledger` view, so two screens can't disagree. Money is whole cents, never floats.
-- The app never moves money, and asks Plaid only for transactions.
+- The app never moves money, and asks Plaid only for transactions. HealthEquity is the one exception: it has none, so its sign-in asks for `identity`, the least Plaid allows, and only the balance is ever fetched.
 - A request only ever gets the `App` of the account signed in. Only signing in and setup look at `Spaces`. Never pass it further, or share data between spaces.
 - Syncs and CSV downloads take turns across all spaces, because two at once might not fit in memory.
 - Getting in takes a device on an allowed Tailscale login **and** the authenticator code of the account named by its email. They can be two different people's. The one exception is the first authenticator of a separate space with no banks, and only from that person's own device. The port stays on `127.0.0.1`, because anything that reaches it directly can fake the login header.

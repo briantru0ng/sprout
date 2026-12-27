@@ -6,7 +6,8 @@ Your own bank and card accounts in one place, read-only, on your own machine. On
 
 - **See every account together:** balances, net worth, and what came in and went out each month.
 - **Count spending once:** paying a card from checking is matched up, not counted twice.
-- **Set limits:** choose a monthly limit per group, and get a warning before you pass it.
+- **Set limits:** choose a monthly limit for any group or category, and get a warning before you pass it.
+- **Look ahead:** see where your net worth could go, and compare plans like stopping work at 58 or 65.
 - **Save toward something:** split a savings account between goals and watch each one fill up.
 - **Fix what's unclear:** a short list shows what needs a category or a second look.
 - **Keep it yours:** the database is encrypted and stays on your server. Sprout can't move money.
@@ -24,7 +25,11 @@ All of these show the built-in demo's made-up data.
 
 ![Net worth: totals for each kind of account, a line over time and a pie of what it's made of](docs/screenshots/net-worth.png)
 
-**Budget:** monthly limits, with a warning before you pass one, and the bills that keep coming back.
+**Forecast:** where your net worth could go, with events like buying a home or stopping work, and plans to compare.
+
+![Forecast: a line to age 90 with a lower and higher range, numbered events and a second plan behind it](docs/screenshots/forecast.png)
+
+**Budget:** limits for the groups and categories you choose, with your own icons, and the bills that keep coming back.
 
 ![Budget: limits for each spending group next to a list of monthly bills](docs/screenshots/budget.png)
 
@@ -36,7 +41,7 @@ All of these show the built-in demo's made-up data.
 
 ![Loans: four student loans on one bill, with how each payment was split between them](docs/screenshots/loans.png)
 
-**Transactions:** search every month, or filter by account and group.
+**Transactions:** search every month, filter by account, group, category, dates or amount, and sort by date, size or name.
 
 ![Transactions: a searchable list with a category for each purchase](docs/screenshots/transactions.png)
 
@@ -52,7 +57,11 @@ All of these show the built-in demo's made-up data.
 
 ![Settings: light or dark, four color themes, and the address and model of an Ollama server](docs/screenshots/settings.png)
 
-**Dark mode and phones:** light or dark follows your device until you choose one in Settings. There are four color themes there too. Drag the pages in the side bar into the order you like. On a phone, hold one for a moment first. Each device keeps its own theme and order.
+**Your own layout:** press "Edit layout" on a page to drag its cards, change their width or hide them.
+
+![Editing the dashboard: each card has a grip to drag it by, a width and a button to hide it](docs/screenshots/edit-layout.png)
+
+**Dark mode and phones:** light or dark follows your device until you choose one in Settings. There are four color themes there too. Drag the pages in the side bar into the order you like. On a phone, hold one for a moment first. Each device keeps its own theme, page order and card layout.
 
 <p>
   <img src="docs/screenshots/dashboard-dark.png" alt="The dashboard in dark mode" width="66%">
@@ -163,6 +172,32 @@ The Net worth page sorts your accounts into cash, retirement, investments, healt
 - **Over time:** Sprout saves each balance nightly, and banks don't share older ones. The line starts the day after you connect, and only covers days when every account shown had a balance.
 - **Limits:** Sprout sees balances, not single stocks. A rise can be money you added as well as market growth.
 
+## Forecast
+
+The Forecast page plays your money out year by year, in today's dollars. It starts from your real balances and your last 12 full months of income and spending, or fewer if that's all there is.
+
+- **Setting it up:** press "Plan settings" and enter the year you were born, so it can run to an age. Change the growth, inflation and tax rates there too. Leave income and living costs empty to follow your accounts, or type your own.
+- **Accounts:** the Accounts tab has a tick for each account. Untick one to leave it out of every plan. Nothing outside the page changes. Income and spending still cover the whole household.
+- **Events:** add when work stops, a career break, buying a home, or any amount in or out, once or every year. For one of two earners, enter their share of the income. Add Social Security as yearly money in. If buying a home ends your rent, add the rent as yearly money in.
+- **Comparing:** press "Copy this plan" and change the copy. You can have four, and the chart shows them all.
+- **Pay that never reaches your bank:** a 401(k) contribution doesn't show in your accounts, so type it in Plan settings.
+- **Loans:** each is paid down with the payments Sprout has seen, and then the payments stop. Banks don't report the rate, so set one in Plan settings. A loan with no payments stays the same size.
+- **Once an event's year is over:** it no longer changes the plan, because your real balances and spending already show it.
+
+It's an estimate. Tax is one flat rate on money taken from retirement accounts, without brackets or early-withdrawal penalties. The shaded part shows growth 2 points lower and higher, not the best and worst that could happen.
+
+## Accounts that can't be connected
+
+Plaid doesn't support every place. HealthEquity, for one, can answer "Connectivity not supported". Press **Add by hand** on the Accounts page instead. It doesn't use a Plaid connection.
+
+- **What to enter:** a name, what kind of account it is, and its balance with the day it was true.
+- **Keeping it current:** it never syncs, so press "Update" now and then. The page shows how old each balance is.
+- **Each month:** list what comes and goes, like a $150 contribution on the 15th and a -$1 fee on the 8th, and Sprout applies them by itself. The day can also be counted from the end, like "Last day" or "3rd to last". Interest can be a rate a year on this balance. A fee can be a rate a month on another account, like -0.03% of the HSA money you have at Schwab. Choose the account under "Where it's invested" and the fee is filled in for you. If you have one other HSA connected, it's already chosen. Both go by the average balance of the month that just ended, and the page shows what each came to last time. It's an estimate, counted from the newest balance you typed, so a new balance corrects it. Changed amounts also count from that day, so type the current balance along with them.
+- **Older balances:** enter one with an earlier date to fill in the past. Until you do, your net worth line starts at the first balance you entered.
+- **In your totals:** it counts toward net worth and can hold a savings goal. It has no transactions, so it never changes your spending.
+
+**HealthEquity's balance only:** Plaid can't list its transactions, but may be able to read the balance. Press "Add by hand", then "connect just its balance", and search for "Health Equity". Plaid won't share a balance alone, so it will also ask to share your name and contact details. Sprout never fetches those. It uses one of your 10 Plaid connections, and it may fail, because HealthEquity uses passkeys. If it works, remove the account you added by hand, or your HSA counts twice.
+
 ## Student loans and other debts
 
 Some lenders can't be connected. Federal student loan servicers like MOHELA usually block it. Add those yourself with **Add a loan** on the Loans page. It doesn't use a Plaid connection.
@@ -175,7 +210,7 @@ Some lenders can't be connected. Federal student loan servicers like MOHELA usua
 
 ## Budget and trends
 
-- **Limits:** on the Budget page, set the most you want to spend on a group each month. Sprout warns you when you're heading past it, and the dashboard says when you're over.
+- **Limits:** on the Budget page, press "Add a limit" and pick a whole group, like Food, or one category, like Coffee. Groups without a limit are folded away below. Press an icon to change it. Sprout warns you when you're heading past it, and the dashboard says when you're over.
 - **Bills:** anything charged three times about a month apart is listed with its next date, and marked if it doesn't arrive.
 - **Trends:** the Cash flow page compares the last 12 months. Once there's enough history, it also compares this year with the same dates last year.
 
@@ -222,11 +257,13 @@ This page lists what Sprout can't sort by itself. To file several at once, tick 
 
 - **Changing your mind:** file it again. If it was half of a transfer, the match comes back.
 - **"Always do this for…"** covers that merchant's past and future transactions. Ones you filed one by one before keep their choice, and Sprout asks whether to change those too. Matched transfers stay transfers, and "Income" only covers money coming in.
-- **Finding things:** the Transactions page can also list only income, or only your own money moving.
+- **Finding things:** the Transactions page can also list only income, or only your own money moving. The date and amount filters there take a range, and dates replace the month. "At least" and "At most" go by size, so refunds and money in are found too.
 
 ## Your own categories
 
-When nothing fits, choose "New category…" while filing a purchase, or add one on the Budget page. Each goes inside a group, and counts toward that group's total and limit. Put one under "Money in" and it counts as income, or under "My own money moving" and it's never counted. "Other" is there for things that belong nowhere else. Removing one puts its purchases back to how they were sorted before.
+When nothing fits, choose "New category…" while filing a purchase, or add one on the Budget page. Each goes inside a group, and counts toward that group's total and limit. You can also add a whole group beside Shopping and Bills, which counts as spending or as money in. Put a category under "Money in" and it counts as income, or under "My own money moving" and it's never counted. "Other" is there for things that belong nowhere else. Removing one puts its purchases back to how they were sorted before. A group takes its categories with it.
+
+Each can have its own icon: one of the drawings, an emoji or two letters. Groups you add have a color too.
 
 ## Local AI (optional)
 
@@ -267,7 +304,7 @@ After changing `.env`, run `sudo docker compose up -d`.
 
 ## Change the groups
 
-Edit `GROUPS` in `src/categories.rs`, and `from_plaid` below it for what lands where. A test checks that every Plaid category still maps to a real one. A new group shows in grey with a plain icon until you give it a colour in `web/style.css` (`--home` and `.tint-home` show how) and an icon in `web/icons.js`.
+You can add groups on the Budget page. To change the built-in ones, edit `GROUPS` in `src/categories.rs`, and `from_plaid` below it for what lands where. A test checks that every Plaid category still maps to a real one. A new group shows in grey with a plain icon until you give it a colour in `web/style.css` (`--home` and `.tint-home` show how) and an icon in `web/icons.js`.
 
 ## Develop
 

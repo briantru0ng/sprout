@@ -13,7 +13,7 @@ from hmac import digest
 from pytest import mark
 
 MOM, DAD = "mom@example.com", "dad@example.com"
-READS = ["me", "home", "activity", "plan", "trends", "worth", "accounts", "ai", "categories", "goals", "loans", "loan/payees"]
+READS = ["me", "home", "activity", "plan", "trends", "worth", "forecast", "accounts", "ai", "categories", "goals", "loans", "loan/payees"]
 
 
 class Person:
@@ -54,9 +54,9 @@ class Person:
         self.app.plaid.keys[client] = client + "secret"
         self.post("/api/plaid", {"client": client, "secret": client + "secret"})
 
-    def finish_link(self, item: str) -> None:
+    def finish_link(self, item: str, institution: str = "ins") -> None:
         """comes back from the bank, and waits for the first sync."""
-        self.post("/api/link/finish", {"public_token": f"public-{item}", "institution_id": "ins", "name": item, "masks": []})
+        self.post("/api/link/finish", {"public_token": f"public-{item}", "institution_id": institution, "name": item, "masks": []})
         for _ in range(100):
             if any(bank["id"] == item and bank["synced_at"] for bank in self.get("/api/accounts")["banks"]):
                 return
@@ -112,6 +112,23 @@ def test_each_person_sees_only_their_own(app: App) -> None:
         for other in ["Momcafe", "Daddiner", "Ownerdeli"]:
             found = person.ask("GET", f"/api/activity?q={other}")[1].lower()
             assert (f'"{other.lower()}"' in found) == (other.lower() in marks[name]), (name, other)
+
+
+def test_plans_and_health_savings_stay_in_their_space(app: App) -> None:
+    """healthequity goes through that person's own plaid keys, and a plan is only theirs."""
+    mom, dad = family(app)
+    app.plaid.accounts["health"] = [account("hsa", "HSA", "4444", "depository", "hsa", 1234.56)]
+    for person in (mom, dad):
+        person.set_up()
+    mom.post("/api/link/token", {"bank": "", "only": "balance"}, 409)
+    mom.add_keys()
+    mom.post("/api/link/token", {"bank": "", "only": "balance"})
+    mom.finish_link("health", "ins_133453")
+    before = dad.get("/api/forecast")
+    mom.post("/api/forecast/accounts", {"off": ["hsa"]})
+    assert [one["on"] for one in mom.get("/api/forecast")["accounts"]] == [False]
+    assert dad.get("/api/forecast") == before and before["accounts"] == []
+    dad.post("/api/forecast/accounts", {"off": ["hsa"]}, 400)
 
 
 def test_ids_from_another_space_do_nothing(app: App) -> None:

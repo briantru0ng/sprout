@@ -20,6 +20,7 @@ const SHAPES = {
   lock: "M5 11h14v9H5zM8 11V8a4 4 0 0 1 8 0v3",
   wallet: "M18 7V4H6a2 2 0 0 0 0 4h14v12H6a2 2 0 0 1-2-2V6M16 14h.01",
   card: "M3 5h18v14H3zM3 10h18M7 15h3",
+  calendar: "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4M8 14h3M13 17h3",
   growth: "M3 17l6-6 4 4 8-9M15 6h6v6",
   moneyin: "M12 4v12M7 11l5 5 5-5M5 20h14",
   moneyout: "M12 16V4M7 9l5-5 5 5M5 20h14",

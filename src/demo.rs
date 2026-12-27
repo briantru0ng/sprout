@@ -5,6 +5,7 @@ use crate::date::{Day, format, local_now, month_start, parse, to_ymd, unix_now};
 use crate::plaid::{Changes, PlaidError};
 use crate::json::{Json, obj};
 use crate::plan::set_limit;
+use crate::forecast::{self, Change, Event, Plan};
 use crate::goals::{self, Goal, Part};
 use crate::loans::{self, Loan};
 use crate::crypto::seal;
@@ -501,6 +502,47 @@ pub fn prepare(app: &App) -> Result<(), String> {
         pays: Some(("demo-checking".to_string(), LENDER.to_lowercase())),
     };
     loans::save(&db, &loan, today)?;
+    // the same household twice: working to 65, and stopping at 58
+    let this_year = to_ymd(today).0;
+    let born = this_year - 36;
+    for (name, stops) in [("Work to 65", 65), ("Stop work at 58", 58)] {
+        let event = |name: &str, start: i64, change: Change| Event {
+            name: name.to_string(),
+            start,
+            change,
+        };
+        let pension = Change::Yearly {
+            amount: 2_600_000,
+            until: None,
+        };
+        let home = Change::Home {
+            price: 32_000_000,
+            down: 4_000_000,
+            rate: 6_250,
+            years: 30,
+        };
+        let rent = Change::Yearly {
+            amount: 1_980_000,
+            until: None,
+        };
+        let work = Change::Work {
+            share: 100,
+            until: None,
+        };
+        let plan = Plan {
+            name: name.to_string(),
+            paycheck: 600_000,
+            keep: Some(1_500_000),
+            events: vec![
+                event("Buy a home", this_year + 5, home),
+                event("Rent ends", this_year + 5, rent),
+                event("Stop working", born + stops, work),
+                event("Social Security", born + 67, pension),
+            ],
+            ..Plan::default()
+        };
+        forecast::save(&db, &plan, Some(born))?;
+    }
     let sql = "UPDATE items SET status = 'needs_login', error = 'ITEM_LOGIN_REQUIRED' WHERE id = ?";
     db.run(sql, &[STALE.into()])?;
     Ok(())

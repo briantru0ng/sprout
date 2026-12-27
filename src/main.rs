@@ -9,6 +9,7 @@ mod curl;
 mod date;
 mod demo;
 mod facts;
+mod forecast;
 mod goals;
 mod held;
 mod http;

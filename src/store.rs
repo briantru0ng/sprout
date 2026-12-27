@@ -168,6 +168,46 @@ CREATE TABLE IF NOT EXISTS balances (
     balance INTEGER NOT NULL,
     PRIMARY KEY (account_id, day)
 );
+-- a saved way things could go. rates are thousandths of a percent, amounts cents a year
+CREATE TABLE IF NOT EXISTS forecasts (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    growth INTEGER NOT NULL,
+    cash_growth INTEGER NOT NULL,
+    home_growth INTEGER NOT NULL,
+    inflation INTEGER NOT NULL,
+    loan_rate INTEGER NOT NULL,
+    tax INTEGER NOT NULL,
+    end_age INTEGER NOT NULL,
+    paycheck INTEGER NOT NULL,
+    -- null to follow the last twelve months
+    income INTEGER,
+    costs INTEGER,
+    -- the cash to hold on to before investing the rest, or null to invest none
+    keep INTEGER
+);
+-- what changes along the way, by calendar year
+CREATE TABLE IF NOT EXISTS forecast_events (
+    forecast_id INTEGER NOT NULL REFERENCES forecasts(id) ON DELETE CASCADE,
+    place INTEGER NOT NULL,
+    -- work, yearly, once or home
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    start INTEGER NOT NULL,
+    until INTEGER,
+    -- cents in today's money, negative when it goes out. the price of a home
+    amount INTEGER NOT NULL,
+    -- percent of income that stops
+    share INTEGER NOT NULL,
+    down INTEGER NOT NULL,
+    rate INTEGER NOT NULL,
+    years INTEGER NOT NULL,
+    PRIMARY KEY (forecast_id, place)
+);
+-- accounts every forecast leaves out. a new account isn't here, so it counts
+CREATE TABLE IF NOT EXISTS forecast_skips (
+    account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE
+);
 -- the local model's idea of a merchant. empty means it had none
 CREATE TABLE IF NOT EXISTS guesses (
     merchant_key TEXT PRIMARY KEY,

@@ -54,7 +54,7 @@ The key is new each time, so empty that folder before running it again.
 ## Where things are
 
 - `src/main.rs` starts everything. `src/api.rs` holds the routes, `src/http.rs` the server.
-- `src/store.rs` has the tables and the `ledger` view. `src/report.rs` has the totals, `src/plan.rs` limits and bills, `src/trends.rs` the long view.
+- `src/store.rs` has the tables and the `ledger` view. `src/report.rs` has the totals, `src/plan.rs` limits and bills, `src/trends.rs` the long view, `src/forecast.rs` the years ahead.
 - `src/sync.rs` and `src/plaid.rs` fetch data. `src/demo.rs` makes it up.
 - `web/` is plain HTML, CSS and JavaScript, compiled into the binary. Rebuild to see a change.
 - `.claude/*.md` has one short note per feature, with the reasons behind it. Read the ones that match your task, and update them when behavior changes.

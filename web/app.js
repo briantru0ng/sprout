@@ -12,8 +12,11 @@ const goaler = document.getElementById("goal");
 const namer = document.getElementById("own");
 const loaner = document.getElementById("loan");
 const holder = document.getElementById("held");
+const planner = document.getElementById("future");
+const eventer = document.getElementById("event");
 const exact = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const whole = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+const brief = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 1 });
 let categories = [];
 // bumped on every page change, so a slow answer can't overwrite a newer page
 let visit = 0;
@@ -841,11 +844,13 @@ function worthLine(data, name, isNew) {
     el("p", { class: "quiet" }, "Changes include money you moved in or out, not only what the market did."));
 }
 
-/** draws the line, its axis and the hover readout. */
-function drawWorth(box, days, name, width) {
+/** draws the line, its axis and the hover readout. the forecast adds more: a band between `low` and `high`, the
+ * lines of `others`, numbered `marks`, and its own words for a date in `says`. */
+function drawWorth(box, days, name, width, more = null) {
   const [height, left, right, base] = [220, 76, 12, 192];
   const totals = days.map((day) => day.total);
-  const [low, high] = [Math.min(...totals), Math.max(...totals)];
+  const seen = more ? [totals, more.low, more.high, ...more.others.map((other) => other.totals)].flat() : totals;
+  const [low, high] = [Math.min(...seen), Math.max(...seen)];
   // the axis hugs the line instead of starting at zero, or a normal month would look flat
   const rough = Math.max((high - low) / 3, 100);
   const size = 10 ** Math.floor(Math.log10(rough));
@@ -860,20 +865,38 @@ function drawWorth(box, days, name, width) {
   const dated = (date) => isLong ? toDate(date).toLocaleDateString("en-US", { month: "short", year: "numeric" }) : dayName(date);
   const marks = [...new Set([0, Math.round(last / 2), last])];
   const cross = svg("line", { class: "cross", y1: 12, y2: base, visibility: "hidden" });
-  const label = `${name} went from ${money(totals[0])} on ${dayName(days[0].date)} to ${money(totals[last])} on ${dayName(days[last].date)}.`;
+  const label = more ? `${name}: from ${dollars(totals[0])} today to ${dollars(totals[last])} at the end of ${more.says(days[last].date)}.`
+    : `${name} went from ${money(totals[0])} on ${dayName(days[0].date)} to ${money(totals[last])} on ${dayName(days[last].date)}.`;
+  const path = (list) => list.map((cents, at) => `${at ? "L" : "M"}${x(at).toFixed(1)} ${y(cents).toFixed(1)}`).join("");
+  const extras = () => {
+    const back = more.low.map((cents, at) => `L${x(at).toFixed(1)} ${y(cents).toFixed(1)}`).reverse().join("");
+    const placed = [];
+    return [svg("path", { class: "under", d: `${path(more.high)}${back}Z` }), ...more.others.map((other) => svg("path", { class: `before ${other.kind}`, d: path(other.totals) })),
+      ...more.marks.flatMap(({ at, number }) => {
+        // a year's point is its end, and an event counts from its start. ones too close together sit under each other
+        let row = 0;
+        while (placed.some((other) => other.row === row && x(at) - other.x < 20)) row += 1;
+        placed.push({ row, x: x(at) });
+        const spot = 20 + row * 20;
+        return [svg("line", { class: "event", x1: x(at - 1), x2: x(at - 1), y1: spot, y2: base }), svg("circle", { class: "badge", cx: x(at - 1), cy: spot, r: 9 }), svg("text", { class: "badge", x: x(at - 1), y: spot + 4, "text-anchor": "middle" }, String(number))];
+      })];
+  };
   const picture = svg("svg", { width, height, role: "img", "aria-label": label },
     ...ticks.flatMap((tick) => [
       svg("line", { class: "grid", x1: left, x2: width - right, y1: y(tick), y2: y(tick) }),
-      svg("text", { x: left - 8, y: y(tick) + 4, "text-anchor": "end" }, dollars(tick)),
+      svg("text", { x: left - 8, y: y(tick) + 4, "text-anchor": "end" }, more ? brief.format(tick / 100) : dollars(tick)),
     ]),
-    ...marks.map((at) => svg("text", { x: x(at), y: height - 4, "text-anchor": at === last ? "end" : at ? "middle" : "start" }, dated(days[at].date))),
-    cross, svg("path", { class: "now", d: totals.map((cents, at) => `${at ? "L" : "M"}${x(at).toFixed(1)} ${y(cents).toFixed(1)}`).join("") }),
+    ...(more ? extras() : []),
+    ...marks.map((at) => svg("text", { x: x(at), y: height - 4, "text-anchor": at === last ? "end" : at ? "middle" : "start" }, more ? days[at].date.slice(0, 4) : dated(days[at].date))),
+    cross, svg("path", { class: "now", d: path(totals) }),
     svg("circle", { class: "dot", cx: x(last), cy: y(totals[last]), r: 5 }));
   const tip = el("div", { class: "tip", hidden: true });
   const point = (event) => {
     const spot = event.clientX - picture.getBoundingClientRect().left;
     const at = Math.min(last, Math.max(0, Math.round(((spot - left) / (width - left - right)) * last)));
-    tip.textContent = `${toDate(days[at].date).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}: ${money(totals[at])}`;
+    const events = more?.marks.filter((mark) => mark.at === at).map((mark) => mark.name).join(", ");
+    tip.textContent = more ? `${at ? more.says(days[at].date) : "Today"}: ${dollars(totals[at])}${events ? ` (${events})` : ""}`
+      : `${toDate(days[at].date).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}: ${money(totals[at])}`;
     tip.hidden = false;
     setProps(cross, { x1: x(at), x2: x(at), visibility: "visible" });
     tip.style.left = `${Math.min(Math.max(0, x(at) - tip.offsetWidth / 2), Math.max(0, width - tip.offsetWidth))}px`;
@@ -1014,6 +1037,285 @@ function holdings(data, since, isNew) {
         isNew ? null : el("td", { class: "quiet" }, moved(account.balance - account.before)),
         el("td", {}, `${money(account.balance)}${account.kind === "owed" ? " owed" : ""}`))))),
     el("p", { class: "quiet" }, "Sorted into kinds by the type your bank reports, or the one you chose, and by the account's name."));
+}
+
+/** the plan being looked at. it stays while you visit another page. */
+let planShown = "";
+/** what an event is called until you name it, and the words for its kind. */
+const EVENTS = { work: ["Stop working", "Stop or cut back work"], yearly: ["Yearly amount", "Money in or out every year"], once: ["One-time amount", "Money in or out once"], home: ["Buy a home", "Buy a home"] };
+/** the settings of a plan that are a percent, kept in thousandths. */
+const RATES = [["growth", 15], ["cash_growth", 15], ["home_growth", 15], ["inflation", 10], ["loan_rate", 20], ["tax", 50]];
+
+/** the forecast page: where things could go, and which accounts that counts. */
+async function forecast(query) {
+  const data = await ask("/api/forecast");
+  synced(data.banks);
+  if (!data.banks.length) return welcome();
+  if (query.get("plan")) planShown = query.get("plan");
+  const plan = data.plans.find((one) => String(one.id) === planShown) ?? data.plans[0];
+  const isAccounts = query.get("tab") === "accounts";
+  const tab = (name, value, chosen) => el("a", { href: link("forecast", { tab: value }), "aria-current": chosen ? "true" : null }, name);
+  const tabs = el("div", { class: "filters" }, switcher("Forecast or accounts", [tab("Forecast", "", !isAccounts), tab("Accounts", "accounts", isAccounts)]));
+  if (isAccounts) return [heading("Forecast"), tabs, counting(data)];
+  if (!data.accounts.some((account) => account.on)) {
+    return [heading("Forecast"), tabs, el("section", { class: "card" }, el("p", {}, "No account is counted, so there is nothing to forecast."),
+      el("p", {}, el("a", { href: link("forecast", { tab: "accounts" }) }, "Choose accounts")))];
+  }
+  const settings = el("button", { type: "button", class: "button", onclick: () => setPlan(data, plan) }, icon("sliders"), "Plan settings");
+  return [heading("Forecast", settings, editLayout()), tabs, board("forecast",
+    card("figures", "Figures", 12, tiles(outlook(data, plan))),
+    card("line", "Net worth from here", 12, futureLine(data, plan)),
+    card("events", "What changes", 6, eventList(data, plan)),
+    card("plans", "Your plans", 6, planList(data, plan)),
+    card("years", "Year by year", 12, yearTable(data, plan)),
+    card("basis", "What this is based on", 12, basis(data, plan)))];
+}
+
+/** a year, with your age in it when that is known. */
+const atAge = (data, year) => data.born === null ? String(year) : `${year}, age ${year - data.born}`;
+
+/** a plan's events with the number each has on the chart. ones from past years change nothing and have none. */
+function numbered(plan) {
+  let count = 0;
+  return plan.events.map((event) => ({ event, number: event.past ? null : count += 1 }));
+}
+
+/** the headline figures of a plan. */
+function outlook(data, plan) {
+  const last = plan.years.at(-1);
+  let left = 100;
+  const stop = plan.events.find((event) => {
+    if (event.kind === "work" && event.until === null && !event.past) left -= event.share;
+    return left <= 0;
+  });
+  // the year before the first one without pay
+  const before = stop && (plan.years.find((one) => one.year === stop.start - 1)?.total ?? data.total);
+  return [["growth", "Net worth today", money(data.total), data.accounts.every((one) => one.on) ? "Every account" : "Only the accounts you count"],
+    ...(stop && stop.start <= last.year ? [["calendar", "When work stops", dollars(before), atAge(data, stop.start)]] : []),
+    ["target", "At the end", dollars(last.total), atAge(data, last.year)],
+    plan.runs_out === null ? ["shield", "Does the money last?", "Yes", `Through ${last.year}`] : ["alert", "Does the money last?", "No", `Runs out in ${atAge(data, plan.runs_out)}`]];
+}
+
+/** the plan as a line, with the lower and higher one around it and the other plans behind. */
+function futureLine(data, plan) {
+  const box = el("div", { class: "chart" });
+  const days = [{ date: data.today, total: data.total }, ...plan.years.map(({ year, total }) => ({ date: `${year}-12-31`, total }))];
+  const others = data.plans.filter((one) => one !== plan).map((one, at) => ({ name: one.name, kind: `other-${at + 1}`, totals: [data.total, ...one.years.map(({ total }) => total)].slice(0, days.length) }));
+  const marks = numbered(plan).filter(({ event, number }) => number && event.start <= plan.years.at(-1).year)
+    .map(({ event, number }) => ({ at: event.start - plan.years[0].year + 1, number, name: event.name }));
+  let drawn = 0;
+  new ResizeObserver(([entry]) => {
+    const width = Math.round(entry.contentRect.width);
+    if (!width || width === drawn) return;
+    drawn = width;
+    drawWorth(box, days, plan.name, width, { low: [data.total, ...plan.low], high: [data.total, ...plan.high], others, marks, says: (date) => atAge(data, Number(date.slice(0, 4))) });
+  }).observe(box);
+  return el("section", { class: "card" }, el("h2", {}, icon("growth"), "Net worth from here"), box,
+    el("div", { class: "key quiet" }, el("span", {}, plan.name), others.map(({ name, kind }) => el("span", { class: kind }, name))),
+    el("p", { class: "quiet" }, `In today's dollars. The shaded part is growth 2 points a year lower or higher than your ${plan.growth / 1000}%. This is an estimate, not a promise.`));
+}
+
+/** what an event does, in words. */
+function eventWords(data, event) {
+  const span = event.kind === "once" || event.kind === "home" ? `In ${atAge(data, event.start)}`
+    : event.until === null ? `From ${atAge(data, event.start)}` : `From ${event.start} through ${event.until}`;
+  const does = {
+    work: () => event.share === 100 ? "all income stops" : `${event.share}% of income stops`,
+    yearly: () => `${dollars(Math.abs(event.amount))} a year ${event.amount < 0 ? "out" : "in"}`,
+    once: () => `${dollars(Math.abs(event.amount))} ${event.amount < 0 ? "out" : "in"}`,
+    home: () => event.down === event.amount ? `${dollars(event.amount)}, paid in full` : `${dollars(event.amount)}, ${dollars(event.down)} down and ${event.years} years at ${event.rate / 1000}%`,
+  }[event.kind]();
+  return `${span}: ${does}`;
+}
+
+/** what changes along the way, numbered like the chart. */
+function eventList(data, plan) {
+  const list = numbered(plan);
+  return el("section", { class: "card" }, el("div", { class: "card-head" }, el("h2", {}, icon("calendar"), "What changes"),
+    el("button", { type: "button", class: "button", onclick: () => setEvent(data, plan) }, icon("plus"), "Add an event")),
+  list.length ? el("ul", { class: "limits events" }, list.map(({ event, number }) => el("li", {}, el("span", { class: number ? "number" : "number off" }, number ?? "–"), el("div", {},
+    el("div", { class: "what" }, el("span", {}, event.name), el("button", { type: "button", class: "plain", onclick: () => setEvent(data, plan, event), "aria-label": `Change ${event.name}` }, "Change")),
+    el("small", { class: "quiet" }, event.past ? `Began in ${event.start}, so it's taken to be in your real figures already` : eventWords(data, event))))))
+    : el("p", { class: "quiet" }, "Nothing yet, so today's income and spending go on to the end. Add when you'll stop working, and then things like Social Security, a child or a home."));
+}
+
+/** the plans side by side. */
+function planList(data, plan) {
+  const saved = data.plans.filter((one) => one.id !== null);
+  const copy = () => act(async () => {
+    const { id } = await ask("/api/forecast", planBody(data, plan, { id: null, name: `${plan.name.slice(0, 35)} copy` }));
+    planShown = String(id);
+    location.hash = link("forecast", { plan: planShown });
+  });
+  return el("section", { class: "card" }, el("div", { class: "card-head" }, el("h2", {}, icon("list"), "Your plans"),
+    saved.length && saved.length < 4 ? el("button", { type: "button", class: "button", onclick: copy }, icon("plus"), "Copy this plan") : null),
+  el("div", { class: "wide" }, el("table", { class: "sheet columns" },
+    el("thead", {}, el("tr", {}, ["Plan", "At the end", "Money lasts"].map((name) => el("th", { scope: "col" }, name)))),
+    el("tbody", {}, data.plans.map((one) => el("tr", {},
+      el("th", { scope: "row" }, one === plan ? el("strong", {}, one.name) : el("a", { href: link("forecast", { plan: String(one.id) }) }, one.name)),
+      el("td", {}, dollars(one.years.at(-1).total)), el("td", {}, one.runs_out === null ? `Through ${one.years.at(-1).year}` : `Until ${one.runs_out}`)))))),
+  el("p", { class: "quiet" }, saved.length ? "To try something, copy a plan and change the copy." : "These are the usual settings. Your first change saves them as a plan, and then you can copy it to compare."));
+}
+
+/** every year in figures. columns with nothing in them are left out. */
+function yearTable(data, plan) {
+  const columns = [["came", "Came in"], ["went", "Went out"], ["cash", "Cash"], ["invest", "Investments"], ["retire", "Retirement"], ["health", "Health savings"], ["other", "Other"], ["home", "Home"], ["owed", "Owed"], ["total", "Net worth"]]
+    .filter(([key]) => key === "total" || plan.years.some((year) => year[key]));
+  return el("section", { class: "card" }, el("h2", {}, icon("list"), "Year by year"), el("details", { class: "figures" }, el("summary", {}, "Show the figures"),
+    el("div", { class: "wide" }, el("table", { class: "sheet columns" },
+      el("thead", {}, el("tr", {}, ["Year", ...columns.map(([, name]) => name)].map((name) => el("th", { scope: "col" }, name)))),
+      el("tbody", {}, plan.years.map((year) => el("tr", {}, el("th", { scope: "row" }, atAge(data, year.year)), columns.map(([key]) => el("td", {}, dollars(year[key]))))))))),
+  el("p", { class: "quiet" }, `Balances at each year's end, in today's dollars. ${plan.years[0].year} has only what is left of it.`));
+}
+
+/** everything the forecast takes for granted, so nothing about it is hidden. */
+function basis(data, plan) {
+  const { usual } = data;
+  const from = usual ? `Your last ${usual.months === 1 ? "full month" : `${usual.months} full months`} as a yearly rate` : "There isn't a full month of history yet";
+  const figure = (typed, found) => typed !== null ? [dollars(typed), "Typed by you"] : [usual ? dollars(found) : "–", from];
+  const rows = [["Income after tax", ...figure(plan.income, usual?.income)], ["Living costs", ...figure(plan.costs, usual?.costs)],
+    usual?.loans ? ["Loan payments", dollars(usual.loans), "A year, until each loan is paid off"] : null,
+    ["From pay straight to retirement", dollars(plan.paycheck), "A year. Banks can't see this, so add it in Plan settings"],
+    ["Growth", `${plan.growth / 1000}%`, `A year on investments, retirement and health savings. Cash gets ${plan.cash_growth / 1000}%`],
+    ["Inflation", `${plan.inflation / 1000}%`, "A year on income, costs and events. Loan payments stay the same"],
+    ["Tax on retirement money", `${plan.tax / 1000}%`, "Taken when it is used. No brackets or early-withdrawal penalties"]].filter(Boolean);
+  return el("section", { class: "card" }, el("h2", {}, icon("question"), "What this is based on"),
+    usual ? null : el("p", { class: "alert" }, "Type your yearly income and living costs in Plan settings until there is more history."),
+    usual?.unsorted > 0 && plan.income === null ? el("p", { class: "alert" }, `${dollars(usual.unsorted)} of deposits aren't sorted yet, so your income may be higher than this. `, el("a", { href: "#look" }, "Sort them")) : null,
+    data.stuck.length ? el("p", { class: "alert" }, `No payments seen for ${data.stuck.join(", ")}, so ${data.stuck.length === 1 ? "it stays" : "they stay"} the same size here.`) : null,
+    el("table", { class: "sheet holdings" }, el("tbody", {}, rows.map(([name, value, note]) => el("tr", {}, el("th", { scope: "row" }, el("div", {}, el("span", {}, name, el("small", { class: "quiet" }, note)))), el("td", {}, value))))),
+    el("p", { class: "quiet" }, `Money left over ${plan.keep === null ? "stays in cash" : `is invested once cash passes ${dollars(plan.keep)}`}. When there isn't enough, it comes from cash, then investments, other accounts, retirement and health savings. Cards are taken to be paid in full.`));
+}
+
+/** the accounts tab: a tick for each account the forecast counts. each tick is saved right away. */
+function counting(data) {
+  const total = el("strong", { class: "amount" });
+  const boxes = new Map();
+  const add = () => { total.textContent = money(data.accounts.reduce((sum, one) => sum + (one.on ? one.kind === "owed" ? -one.balance : one.balance : 0), 0)); };
+  // one at a time, so an older answer can't undo a newer tick
+  let queue = Promise.resolve();
+  const save = (changed, on) => {
+    for (const one of changed) { one.on = on; boxes.get(one).checked = on; }
+    add();
+    queue = queue.then(() => ask("/api/forecast/accounts", { off: data.accounts.filter((one) => !one.on).map((one) => one.id) }))
+      .then(() => { notice.textContent = ""; }, async (error) => {
+        // the page goes back to what is really saved
+        await show();
+        if (!error.locked) notice.textContent = error.message;
+      });
+  };
+  const kinds = [["cash", "Cash"], ["retire", "Retirement"], ["invest", "Investments"], ["health", "Health savings"], ["other", "Other"], ["owed", "Owed"]];
+  const rows = (kind) => data.accounts.filter((one) => one.kind === kind).map((one) => {
+    const box = el("input", { type: "checkbox", checked: one.on, onchange: () => save([one], box.checked) });
+    boxes.set(one, box);
+    return el("li", {}, el("label", { class: "check" }, box, el("span", {}, accountName(one), el("small", { class: "quiet" }, one.bank))), el("span", { class: "amount" }, `${money(one.balance)}${kind === "owed" ? " owed" : ""}`));
+  });
+  add();
+  const lists = kinds.map(([kind, name]) => [kind, name, rows(kind)]).filter(([, , list]) => list.length);
+  return el("section", { class: "card counting" }, el("div", { class: "card-head" }, el("h2", {}, icon("bank"), "Accounts to forecast"), total),
+    el("p", { class: "quiet" }, "Untick what shouldn't count, like money you hold for someone else. This applies to every plan and changes nothing outside this page."),
+    el("div", { class: "buttons" }, el("button", { type: "button", onclick: () => save(data.accounts, true) }, "Count all"), el("button", { type: "button", onclick: () => save(data.accounts, false) }, "Count none")),
+    lists.map(([kind, name, list]) => [el("h3", {}, icon(KIND_ICONS[kind]), name), el("ul", { class: "counted" }, list)]),
+    el("p", { class: "quiet" }, "Income and living costs still cover the whole household. A loan you untick no longer counts as debt, but its payments still do."));
+}
+
+/** a plan the way the server takes it, with some of it changed. */
+function planBody(data, plan, changes = {}) {
+  const { id, name, growth, cash_growth, home_growth, inflation, loan_rate, tax, end_age, paycheck, income, costs, keep, events } = plan;
+  return { id, name, born: data.born, growth, cash_growth, home_growth, inflation, loan_rate, tax, end_age, paycheck, income, costs, keep, events, ...changes };
+}
+
+/** saves a plan and keeps looking at it. */
+const savePlan = (body) => act(async () => { planShown = String((await ask("/api/forecast", body)).id); });
+
+/** dollars typed into a box as cents, or null when it was left empty. */
+const typedCents = (input) => input.value === "" ? null : Math.round(input.valueAsNumber * 100);
+
+/** changes a plan's settings, or removes it. */
+function setPlan(data, plan) {
+  const part = (name) => document.getElementById(`future-${name}`);
+  part("title").textContent = plan.id === null ? "Set up your forecast" : "Plan settings";
+  part("name").value = plan.name;
+  part("born").value = data.born ?? "";
+  part("born").max = new Date().getFullYear();
+  part("end").value = plan.end_age;
+  for (const [name, most] of RATES) {
+    part(name).value = plan[name] / 1000;
+    part(name).max = most;
+  }
+  for (const name of ["income", "costs", "keep"]) part(name).value = plan[name] === null ? "" : plan[name] / 100;
+  part("paycheck").value = plan.paycheck / 100;
+  for (const name of ["income", "costs"]) part(name).placeholder = data.usual ? `${dollars(data.usual[name])}, from your accounts` : "Not known yet";
+  part("remove").hidden = plan.id === null;
+  planner.onclose = () => {
+    if (planner.returnValue === "remove" && confirm(`Remove ${plan.name} and its events?`)) act(() => ask("/api/forecast/remove", { id: plan.id }));
+    if (planner.returnValue !== "save") return;
+    const rates = Object.fromEntries(RATES.map(([name]) => [name, Math.round(part(name).valueAsNumber * 1000)]));
+    savePlan(planBody(data, plan, { name: part("name").value, born: part("born").value === "" ? null : part("born").valueAsNumber, end_age: part("end").valueAsNumber, ...rates,
+      paycheck: typedCents(part("paycheck")) ?? 0, income: typedCents(part("income")), costs: typedCents(part("costs")), keep: typedCents(part("keep")) }));
+  };
+  planner.returnValue = "";
+  planner.showModal();
+}
+
+/** adds an event to a plan, or changes one. */
+function setEvent(data, plan, event) {
+  const part = (name) => document.getElementById(`event-${name}`);
+  const thisYear = Number(data.today.slice(0, 4));
+  part("title").textContent = event ? event.name : "New event";
+  part("kind").replaceChildren(...Object.entries(EVENTS).map(([value, [, words]]) => el("option", { value }, words)));
+  part("kind").value = event?.kind ?? (plan.events.some((one) => one.kind === "work") ? "yearly" : "work");
+  part("name").value = event?.name ?? "";
+  // one that began already keeps its year
+  part("start").min = Math.min(thisYear, event?.start ?? thisYear);
+  part("start").max = part("until").max = thisYear + 80;
+  part("start").value = event?.start ?? thisYear + 1;
+  part("until").value = event?.until ?? "";
+  part("way").value = event?.amount > 0 ? "in" : "out";
+  part("amount").value = event?.amount ? Math.abs(event.amount) / 100 : "";
+  part("share").value = event?.share || 100;
+  part("down").value = event?.kind === "home" ? event.down / 100 : "";
+  part("rate").value = event?.kind === "home" ? event.rate / 1000 : 6.5;
+  part("years").value = event?.years || 30;
+  part("remove").hidden = !event;
+  const fit = () => {
+    const kind = part("kind").value;
+    // a hidden box must not hold up the form
+    for (const [box, kinds] of [["work", ["work"]], ["money", ["yearly", "once"]], ["home", ["home"]], ["last", ["work", "yearly"]], ["cost", ["yearly", "once", "home"]]]) {
+      const isUsed = kinds.includes(kind);
+      part(box).hidden = !isUsed;
+      for (const input of part(box).querySelectorAll("input, select")) input.disabled = !isUsed;
+    }
+    part("name").placeholder = EVENTS[kind][0];
+    part("cost-label").textContent = kind === "home" ? "Price, in dollars" : kind === "yearly" ? "Amount a year, in dollars" : "Amount, in dollars";
+    part("until").min = part("start").value;
+    part("down").max = part("amount").value;
+    const year = part("start").valueAsNumber;
+    const age = data.born !== null && year ? `You turn ${year - data.born} that year. ` : "";
+    part("detail").textContent = age + {
+      work: "Pay you get now stops from that year, and so does what goes from pay to retirement. For one of two earners, enter their share of the income. A last year makes it a break.",
+      yearly: "In today's dollars. For Social Security or a pension, choose money in. For a child, money out with a last year.",
+      once: "In today's dollars.",
+      home: "In today's dollars. The payment is added to your costs. If your rent ends, add that as yearly money in.",
+    }[kind];
+  };
+  for (const name of ["kind", "start", "amount"]) part(name).oninput = fit;
+  fit();
+  eventer.onclose = () => {
+    const rest = plan.events.filter((one) => one !== event);
+    if (eventer.returnValue === "remove") savePlan(planBody(data, plan, { events: rest }));
+    if (eventer.returnValue !== "save") return;
+    const kind = part("kind").value;
+    const [cents, isLasting] = [typedCents(part("amount")) ?? 0, ["work", "yearly"].includes(kind)];
+    savePlan(planBody(data, plan, { events: [...rest, {
+      kind, name: part("name").value.trim() || EVENTS[kind][0], start: part("start").valueAsNumber,
+      until: isLasting && part("until").value !== "" ? part("until").valueAsNumber : null,
+      amount: kind === "work" ? 0 : kind !== "home" && part("way").value === "out" ? -cents : cents,
+      share: part("share").valueAsNumber || 0, down: typedCents(part("down")) ?? 0, rate: Math.round(part("rate").valueAsNumber * 1000) || 0, years: part("years").valueAsNumber || 0,
+    }] }));
+  };
+  eventer.returnValue = "";
+  eventer.showModal();
 }
 
 /** the budget page: limits for each group, and the bills that come back. */
@@ -2070,7 +2372,7 @@ function settings() {
 async function show() {
   const mine = ++visit;
   const { page, query } = where();
-  const pages = { home, look, goals, loans, worth, flow, budget, activity, accounts, ai, settings };
+  const pages = { home, look, goals, loans, worth, forecast, flow, budget, activity, accounts, ai, settings };
   const name = page in pages ? page : "home";
   for (const item of document.querySelectorAll("nav a, .session a")) {
     if (item.hash === `#${name}`) {
@@ -2096,6 +2398,8 @@ async function show() {
 // plain buttons, so that enter in the amount box saves instead of pressing the first one
 for (const button of document.querySelectorAll("dialog .cancel")) button.addEventListener("click", () => button.closest("dialog").close(""));
 document.getElementById("goal-remove").addEventListener("click", () => goaler.close("remove"));
+document.getElementById("future-remove").addEventListener("click", () => planner.close("remove"));
+document.getElementById("event-remove").addEventListener("click", () => eventer.close("remove"));
 document.getElementById("held-remove").addEventListener("click", () => holder.close("remove"));
 document.getElementById("loan-remove").addEventListener("click", () => loaner.close("remove"));
 document.getElementById("limit-remove").addEventListener("click", () => limiter.close("remove"));

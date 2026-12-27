@@ -7,6 +7,7 @@ Your own bank and card accounts in one place, read-only, on your own machine. On
 - **See every account together:** balances, net worth, and what came in and went out each month.
 - **Count spending once:** paying a card from checking is matched up, not counted twice.
 - **Set limits:** choose a monthly limit for any group or category, and get a warning before you pass it.
+- **Look ahead:** see where your net worth could go, and compare plans like stopping work at 58 or 65.
 - **Save toward something:** split a savings account between goals and watch each one fill up.
 - **Fix what's unclear:** a short list shows what needs a category or a second look.
 - **Keep it yours:** the database is encrypted and stays on your server. Sprout can't move money.
@@ -23,6 +24,10 @@ All of these show the built-in demo's made-up data.
 **Net worth:** cash, retirement, investments and debt, over time and as bars or a pie.
 
 ![Net worth: totals for each kind of account, a line over time and a pie of what it's made of](docs/screenshots/net-worth.png)
+
+**Forecast:** where your net worth could go, with events like buying a home or stopping work, and plans to compare.
+
+![Forecast: a line to age 90 with a lower and higher range, numbered events and a second plan behind it](docs/screenshots/forecast.png)
 
 **Budget:** limits for the groups and categories you choose, with your own icons, and the bills that keep coming back.
 
@@ -144,6 +149,20 @@ The Net worth page sorts your accounts into cash, retirement, investments, healt
 - **Sorting:** it goes by the type your bank reports and the account's name, so a 457(b) that a bank calls "brokerage" still counts as retirement.
 - **Over time:** Sprout saves each balance nightly, and banks don't share older ones. The line starts the day after you connect, and only covers days when every account shown had a balance.
 - **Limits:** Sprout sees balances, not single stocks. A rise can be money you added as well as market growth.
+
+## Forecast
+
+The Forecast page plays your money out year by year, in today's dollars. It starts from your real balances and your last 12 full months of income and spending, or fewer if that's all there is.
+
+- **Setting it up:** press "Plan settings" and enter the year you were born, so it can run to an age. Change the growth, inflation and tax rates there too. Leave income and living costs empty to follow your accounts, or type your own.
+- **Accounts:** the Accounts tab has a tick for each account. Untick one to leave it out of every plan. Nothing outside the page changes. Income and spending still cover the whole household.
+- **Events:** add when work stops, a career break, buying a home, or any amount in or out, once or every year. For one of two earners, enter their share of the income. Add Social Security as yearly money in. If buying a home ends your rent, add the rent as yearly money in.
+- **Comparing:** press "Copy this plan" and change the copy. You can have four, and the chart shows them all.
+- **Pay that never reaches your bank:** a 401(k) contribution doesn't show in your accounts, so type it in Plan settings.
+- **Loans:** each is paid down with the payments Sprout has seen, and then the payments stop. Banks don't report the rate, so set one in Plan settings. A loan with no payments stays the same size.
+- **Once an event's year is over:** it no longer changes the plan, because your real balances and spending already show it.
+
+It's an estimate. Tax is one flat rate on money taken from retirement accounts, without brackets or early-withdrawal penalties. The shaded part shows growth 2 points lower and higher, not the best and worst that could happen.
 
 ## Accounts that can't be connected
 

@@ -8,7 +8,8 @@ use crate::loans::{self, Loan, MAX_LOANS};
 use crate::held::{self, Held, MAX_HELD, MAX_MONTHLY, Monthly, Size};
 use crate::own::{COLORS, MAX_HEADS, MAX_OWN, Names, is_choice};
 use crate::goals::{self, Goal, MAX_GOALS, Part};
-use crate::date::{local_now, parse, unix_now};
+use crate::forecast::{self, Change, Event, MAX_EVENTS, MAX_PLANS, MAX_YEARS, Plan};
+use crate::date::{local_now, parse, to_ymd, unix_now};
 use crate::http::{Request, Response};
 use crate::crypto::{open, seal};
 use crate::json::{Json, obj};
@@ -321,6 +322,7 @@ fn read(app: &App, request: &Request) -> Answer {
         "/api/ai" => Ok(ai_status(app)),
         "/api/categories" => Ok(report::categories(&app.db())?),
         "/api/goals" => Ok(goals::goals(&app.db(), today)?),
+        "/api/forecast" => Ok(forecast::forecast(&app.db(), today)?),
         "/api/loans" => Ok(loans::loans(&app.db(), today)?),
         "/api/loan/payees" => Ok(loans::payees(&app.db(), today)?),
         "/api/link/pending" => pending_link(app),
@@ -343,6 +345,9 @@ fn write(app: &Arc<App>, request: &Request) -> Answer {
         "/api/look" => set_look(app, &body),
         "/api/goal" => save_goal(app, &body),
         "/api/goal/remove" => remove_goal(app, &body),
+        "/api/forecast" => save_plan(app, &body),
+        "/api/forecast/remove" => remove_plan(app, &body),
+        "/api/forecast/accounts" => skip_accounts(app, &body),
         "/api/loan" => save_loan(app, &body),
         "/api/loan/remove" => remove_loan(app, &body),
         "/api/limit" => set_limit(app, &body),
@@ -639,6 +644,145 @@ fn save_goal(app: &App, body: &Json) -> Answer {
     };
     if !goals::save(&db, id, &goal)? {
         return refuse(404, "That goal is gone. Reload the page.");
+    }
+    Ok(obj([("ok", true.into())]))
+}
+
+/// a number that has to be in a range.
+fn within(body: &Json, name: &str, least: i64, most: i64, refusal: &str) -> Result<i64, Refusal> {
+    match body.get(name).int() {
+        Some(number) if (least..=most).contains(&number) => Ok(number),
+        _ => refuse(400, refusal),
+    }
+}
+
+/// the same, or nothing when it was left empty.
+fn maybe_within(
+    body: &Json,
+    name: &str,
+    least: i64,
+    most: i64,
+    refusal: &str,
+) -> Result<Option<i64>, Refusal> {
+    match body.get(name) {
+        Json::Null => Ok(None),
+        _ => within(body, name, least, most, refusal).map(Some),
+    }
+}
+
+/// one event of a plan.
+fn plan_event(body: &Json, this_year: i64) -> Result<Event, Refusal> {
+    const AMOUNT: &str = "An amount must be between $0.01 and $100,000,000.";
+    const YEAR: &str = "Pick a year within the next 80.";
+    // an older one stays with its plan, though it no longer changes anything
+    let oldest = this_year - MAX_YEARS;
+    let start = within(body, "start", oldest, this_year + MAX_YEARS, YEAR)?;
+    let until = || {
+        let words = "The last year can't be before the first.";
+        maybe_within(body, "until", start, this_year + MAX_YEARS, words)
+    };
+    let amount = || match within(body, "amount", -MAX_TARGET, MAX_TARGET, AMOUNT)? {
+        0 => refuse(400, AMOUNT),
+        cents => Ok(cents),
+    };
+    let change = match field(body, "kind")? {
+        "work" => Change::Work {
+            share: within(body, "share", 1, 100, "Enter 1 to 100% of your income.")?,
+            until: until()?,
+        },
+        "yearly" => Change::Yearly {
+            amount: amount()?,
+            until: until()?,
+        },
+        "once" => Change::Once { amount: amount()? },
+        "home" => {
+            let price = within(body, "amount", 1, MAX_TARGET, AMOUNT)?;
+            let words = "The down payment can't be more than the price.";
+            Change::Home {
+                price,
+                down: within(body, "down", 0, price, words)?,
+                rate: within(body, "rate", 0, 20_000, "A loan's rate must be 0 to 20%.")?,
+                years: within(body, "years", 1, 40, "A loan can run 1 to 40 years.")?,
+            }
+        }
+        _ => return refuse(400, "Pick what kind of event it is."),
+    };
+    Ok(Event {
+        name: typed_name(body)?.to_string(),
+        start,
+        change,
+    })
+}
+
+/// adds a forecast plan, or replaces one with all its events.
+fn save_plan(app: &App, body: &Json) -> Answer {
+    const GROWTH: &str = "Growth must be 0 to 15% a year.";
+    const AMOUNT: &str = "An amount must be between $0 and $100,000,000.";
+    let this_year = to_ymd(local_now().0).0;
+    let mut events = Vec::new();
+    for event in body.get("events").items() {
+        events.push(plan_event(event, this_year)?);
+    }
+    if events.len() > MAX_EVENTS {
+        return refuse(400, "A plan can have up to 20 events.");
+    }
+    let plan = Plan {
+        id: body.get("id").int(),
+        name: typed_name(body)?.to_string(),
+        growth: within(body, "growth", 0, 15_000, GROWTH)?,
+        cash_growth: within(body, "cash_growth", 0, 15_000, GROWTH)?,
+        home_growth: within(body, "home_growth", 0, 15_000, GROWTH)?,
+        inflation: within(body, "inflation", 0, 10_000, "Inflation must be 0 to 10%.")?,
+        loan_rate: within(
+            body,
+            "loan_rate",
+            0,
+            20_000,
+            "A loan's rate must be 0 to 20%.",
+        )?,
+        tax: within(body, "tax", 0, 50_000, "Tax must be 0 to 50%.")?,
+        end_age: within(body, "end_age", 30, 120, "A plan can end at age 30 to 120.")?,
+        paycheck: within(body, "paycheck", 0, MAX_TARGET, AMOUNT)?,
+        income: maybe_within(body, "income", 0, MAX_TARGET, AMOUNT)?,
+        costs: maybe_within(body, "costs", 0, MAX_TARGET, AMOUNT)?,
+        keep: maybe_within(body, "keep", 0, MAX_TARGET, AMOUNT)?,
+        events,
+    };
+    let words = "Enter the four digits of the year you were born, or leave it empty.";
+    let born = maybe_within(body, "born", this_year - 120, this_year, words)?;
+    let db = app.db();
+    if plan.id.is_none() && forecast::plans(&db)?.len() >= MAX_PLANS {
+        return refuse(
+            409,
+            "You have 4 plans, which is the most there can be. Remove one first.",
+        );
+    }
+    match forecast::save(&db, &plan, born)? {
+        Some(id) => Ok(obj([("id", id.into())])),
+        None => refuse(404, "That plan is gone. Reload the page."),
+    }
+}
+
+/// removes a forecast plan.
+fn remove_plan(app: &App, body: &Json) -> Answer {
+    let Some(id) = body.get("id").int() else {
+        return refuse(400, "The request was missing something.");
+    };
+    forecast::remove(&app.db(), id)?;
+    Ok(obj([("ok", true.into())]))
+}
+
+/// chooses which accounts every forecast leaves out.
+fn skip_accounts(app: &App, body: &Json) -> Answer {
+    let off = match body.get("off") {
+        Json::Arr(list) => list.iter().map(Json::str).collect::<Option<Vec<&str>>>(),
+        _ => None,
+    };
+    let Some(off) = off else {
+        return refuse(400, "The request was missing something.");
+    };
+    if !forecast::skip(&app.db(), &off)? {
+        return refuse(400, "One of those accounts is gone. Reload the page.");
     }
     Ok(obj([("ok", true.into())]))
 }

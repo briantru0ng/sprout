@@ -6,7 +6,7 @@ debt, and how each has moved over time.
 
 ## Where it lives
 - `src/worth.rs`: sorts accounts into kinds and answers `/api/worth`
-- `web/app.js`: `worth`, `drawWorth` for the line, `makeup`, `bars` and `pie` for the split, `holdings`
+- `web/app.js`: `worth`, `drawWorth` for the line, which the forecast page draws with too, `makeup`, `bars` and `pie` for the split, `holdings`
 - `src/demo.rs`: `record_past` makes up older balances
 - `tests/test_worth.py`: coverage
 

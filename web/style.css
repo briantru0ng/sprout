@@ -196,6 +196,13 @@ input[type="checkbox"] { accent-color: var(--green); }
 .chart .now { fill: none; stroke: var(--leaf); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
 .chart .under { fill: var(--leaf); opacity: 0.1; }
 .chart .before { fill: none; stroke: var(--past); stroke-width: 2; }
+/* the forecast: other plans behind the chosen one, told apart by their dashes, and the numbered events */
+.chart .other-1 { stroke-dasharray: 7 4; }
+.chart .other-2 { stroke-dasharray: 2 4; }
+.chart .other-3 { stroke-dasharray: 10 3 2 3; }
+.chart .event { stroke: var(--soft); stroke-width: 1; stroke-dasharray: 2 3; }
+.chart circle.badge { fill: var(--ink); }
+.chart text.badge { fill: var(--card); font-size: 11px; font-weight: 650; }
 .chart .dot { fill: var(--leaf); stroke: var(--card); stroke-width: 2; }
 .chart .grid { stroke: var(--rule); stroke-width: 1; }
 .chart .cross { stroke: var(--soft); stroke-width: 1; }
@@ -208,6 +215,9 @@ input[type="checkbox"] { accent-color: var(--green); }
 .key { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 8px; }
 .key span::before { content: ""; display: inline-block; width: 16px; height: 0; border-top: 3px solid var(--leaf); vertical-align: middle; margin-right: 6px; }
 .key .past::before { border-color: var(--past); }
+.key .other-1::before { border-top: 3px dashed var(--past); }
+.key .other-2::before { border-top: 3px dotted var(--past); }
+.key .other-3::before { border-top: 3px double var(--past); }
 .tip { position: absolute; top: 0; pointer-events: none; background: var(--ink); color: var(--card); border-radius: 6px; padding: 4px 8px; font-size: 0.8125rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 .groups h2 { margin-bottom: 8px; }
@@ -428,6 +438,7 @@ dialog form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 fieldset legend { padding: 0; }
+#future legend { margin-bottom: 8px; font-weight: 650; }
 /* a long list of accounts scrolls, so the buttons stay in reach */
 #goal-accounts { display: grid; gap: 8px; max-height: 220px; overflow-y: auto; margin-top: 8px; padding: 2px; }
 #goal-accounts small { display: block; }
@@ -435,6 +446,17 @@ fieldset legend { padding: 0; }
 .owed { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.2fr) minmax(0, 0.8fr) 20px; gap: 6px; align-items: center; }
 .owed input { min-width: 0; padding-inline: 8px; }
 .owed.quiet { font-size: 0.8125rem; }
+.pairs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 12px; }
+.pairs > div { display: grid; gap: 6px; }
+.pairs input { width: 100%; min-width: 0; }
+.number { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--ink); color: var(--card); font-size: 0.75rem; font-weight: 650; }
+.number.off { background: var(--wash); color: var(--soft); }
+.counting .buttons { margin-top: 12px; }
+.counted { list-style: none; margin: 0; padding: 0; }
+.counted li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--rule); }
+.counted small { display: block; }
+.counted label { flex: 1; min-width: 0; cursor: pointer; }
+.card > h3 { display: flex; align-items: center; gap: 8px; margin: 20px 0 8px; font-size: 0.9375rem; }
 .source { display: grid; gap: 6px; }
 .source > input { margin-left: 24px; min-width: 0; }
 .sheet .owing { margin: 6px 0 0 28px; max-width: 420px; font-size: 0.875rem; }

@@ -49,6 +49,8 @@ pub struct Account {
     pub kind: &'static str,
     /// true for an account meant for saving
     pub saves: bool,
+    /// true for a loan, which is paid off over time, unlike a card
+    pub is_loan: bool,
 }
 
 /// sorts an account. some banks call a 457(b) a plain brokerage account, so its name counts too.
@@ -83,6 +85,7 @@ pub fn accounts(db: &Db) -> Result<Vec<Account>, String> {
         kind: kind_of(&row.text(6), &row.text(4), &row.text(1)),
         subtype: row.text(7),
         saves: row.int(8) == 1,
+        is_loan: row.text(6) == "loan",
         balance: row.int(5),
     });
     Ok(list.collect())

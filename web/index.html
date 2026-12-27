@@ -24,6 +24,7 @@
         <a href="#goals" data-icon="piggy">Goals</a>
         <a href="#loans" data-icon="receipt">Loans</a>
         <a href="#worth" data-icon="growth">Net worth</a>
+        <a href="#forecast" data-icon="calendar">Forecast</a>
         <a href="#flow" data-icon="flow">Cash flow</a>
         <a href="#budget" data-icon="target">Budget</a>
         <a href="#activity" data-icon="list">Transactions</a>
@@ -158,6 +159,88 @@
         <button class="cancel" type="button">Cancel</button>
         <button id="held-remove" type="button">Remove account</button>
         <button value="save" class="main">Save account</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="future" aria-labelledby="future-title">
+    <form method="dialog">
+      <h2 id="future-title"></h2>
+      <label for="future-name">Name of this plan</label>
+      <input id="future-name" type="text" maxlength="40" autocomplete="off" required>
+      <div class="pairs">
+        <div><label for="future-born">Year you were born</label><input id="future-born" type="number" inputmode="numeric" min="1906" step="1"></div>
+        <div><label for="future-end">Plan to age</label><input id="future-end" type="number" inputmode="numeric" min="30" max="120" step="1" required></div>
+      </div>
+      <fieldset>
+        <legend>Each year, in dollars</legend>
+        <div class="fields">
+          <label for="future-income">Income after tax</label>
+          <input id="future-income" type="number" inputmode="decimal" min="0" max="100000000" step="0.01">
+          <label for="future-costs">Living costs, without loan payments</label>
+          <input id="future-costs" type="number" inputmode="decimal" min="0" max="100000000" step="0.01">
+          <p class="quiet">Leave these empty to follow your accounts.</p>
+          <label for="future-paycheck">Goes from pay straight to retirement, like a 401(k), with any match</label>
+          <input id="future-paycheck" type="number" inputmode="decimal" min="0" max="100000000" step="0.01">
+        </div>
+      </fieldset>
+      <label for="future-keep">Invest cash above this amount (empty invests none)</label>
+      <input id="future-keep" type="number" inputmode="decimal" min="0" max="100000000" step="0.01">
+      <fieldset>
+        <legend>Percent a year</legend>
+        <div class="pairs">
+        <div><label for="future-growth">Investment growth</label><input id="future-growth" type="number" inputmode="decimal" min="0" step="0.001" required></div>
+        <div><label for="future-cash_growth">Cash growth</label><input id="future-cash_growth" type="number" inputmode="decimal" min="0" step="0.001" required></div>
+        <div><label for="future-inflation">Inflation</label><input id="future-inflation" type="number" inputmode="decimal" min="0" step="0.001" required></div>
+        <div><label for="future-home_growth">Home growth</label><input id="future-home_growth" type="number" inputmode="decimal" min="0" step="0.001" required></div>
+        <div><label for="future-loan_rate">Rate on bank loans</label><input id="future-loan_rate" type="number" inputmode="decimal" min="0" step="0.001" required></div>
+        <div><label for="future-tax">Tax on retirement money</label><input id="future-tax" type="number" inputmode="decimal" min="0" step="0.001" required></div>
+        </div>
+      </fieldset>
+      <div class="buttons">
+        <button class="cancel" type="button">Cancel</button>
+        <button id="future-remove" type="button">Remove plan</button>
+        <button value="save" class="main">Save plan</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="event" aria-labelledby="event-title">
+    <form method="dialog">
+      <h2 id="event-title"></h2>
+      <label for="event-kind">What happens</label>
+      <select id="event-kind" required></select>
+      <label for="event-name">Name (optional)</label>
+      <input id="event-name" type="text" maxlength="40" autocomplete="off">
+      <div id="event-money" class="fields">
+        <label for="event-way">Direction</label>
+        <select id="event-way"><option value="out">Money out</option><option value="in">Money in</option></select>
+      </div>
+      <div id="event-cost" class="fields">
+        <label id="event-cost-label" for="event-amount"></label>
+        <input id="event-amount" type="number" inputmode="decimal" min="0.01" max="100000000" step="0.01" required>
+      </div>
+      <div id="event-home" class="fields">
+        <label for="event-down">Down payment, in dollars</label>
+        <input id="event-down" type="number" inputmode="decimal" min="0" step="0.01" required>
+        <div class="pairs">
+          <div><label for="event-rate">Loan rate, %</label><input id="event-rate" type="number" inputmode="decimal" min="0" max="20" step="0.001" required></div>
+          <div><label for="event-years">Loan years</label><input id="event-years" type="number" inputmode="numeric" min="1" max="40" step="1" required></div>
+        </div>
+      </div>
+      <div id="event-work" class="fields">
+        <label for="event-share">Part of your income that stops, %</label>
+        <input id="event-share" type="number" inputmode="numeric" min="1" max="100" step="1" required>
+      </div>
+      <label for="event-start">Year</label>
+      <input id="event-start" type="number" inputmode="numeric" step="1" required>
+      <div id="event-last" class="fields">
+        <label for="event-until">Last year (empty if it doesn't end)</label>
+        <input id="event-until" type="number" inputmode="numeric" step="1">
+      </div>
+      <p id="event-detail" class="quiet" aria-live="polite"></p>
+      <div class="buttons">
+        <button class="cancel" type="button">Cancel</button>
+        <button id="event-remove" type="button">Remove event</button>
+        <button value="save" class="main">Save event</button>
       </div>
     </form>
   </dialog>

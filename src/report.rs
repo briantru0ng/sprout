@@ -167,7 +167,7 @@ fn set_aside(db: &Db, from: Day, to: Day) -> Result<Json, String> {
 
 /// money that arrived in cash accounts and isn't income, because nobody has said what it is. the
 /// flow picture mentions it, or a month could look overspent with no reason given.
-fn unsorted_in(db: &Db, from: Day, to: Day) -> Result<i64, String> {
+pub fn unsorted_in(db: &Db, from: Day, to: Day) -> Result<i64, String> {
     let sql = "SELECT -SUM(amount) FROM ledger WHERE amount < 0 AND day >= ? AND day < ?
         AND NOT decided AND NOT matched AND currency = 'USD' AND account_type = 'depository'
         AND category IN ('move', 'uncategorized')";

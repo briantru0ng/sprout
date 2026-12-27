@@ -11,7 +11,7 @@ use crate::own::{MAX_OWN, Names, is_choice};
 use crate::goals::{self, Goal, MAX_GOALS, Part};
 use crate::date::{local_now, parse, unix_now};
 use crate::http::{Request, Response};
-use crate::crypto::{open, seal};
+use crate::crypto::{from_hex, open, seal, to_hex};
 use crate::json::{Json, obj};
 use crate::config::Config;
 use crate::ollama::{MODEL, Ollama};
@@ -94,8 +94,8 @@ fn refuse<T>(status: u16, message: &str) -> Result<T, Refusal> {
     Err(Refusal(status, message.to_string()))
 }
 
-/// checks that a request comes from an allowed person using our own page. says who, and gives
-/// their space, which is the only one the rest of the request can reach.
+/// checks that a request comes from an allowed person using our own page. says whose
+/// device it is, and gives that person's space. which account is used is up to the sign-in.
 fn check<'a>(
     spaces: &'a Spaces,
     request: &Request,
@@ -155,6 +155,39 @@ fn set_cookie(config: &Config, response: &mut Response, token: &str) {
     response.headers.push(("Set-Cookie", cookie));
 }
 
+/// what the cookie holds: the account, to know which database has the session, and the token.
+/// changing the account gains nothing, because the token must be that account's.
+fn ticket(login: &str, token: &str) -> String {
+    format!("{}.{token}", to_hex(login.as_bytes()))
+}
+
+/// a signed-in account and its space, the only one the rest of the request can reach.
+struct Account<'a> {
+    login: String,
+    app: &'a Arc<App>,
+    token: &'a str,
+}
+
+/// the account this browser is signed in to, if any.
+fn signed_in<'a>(
+    spaces: &'a Spaces,
+    device: &str,
+    request: &'a Request,
+) -> Result<Option<Account<'a>>, String> {
+    let cookie = request.cookie(cookie_name(&spaces.main.config));
+    let Some((login, token)) = cookie.and_then(|cookie| cookie.split_once('.')) else {
+        return Ok(None);
+    };
+    let Some(login) = from_hex(login).and_then(|bytes| String::from_utf8(bytes).ok()) else {
+        return Ok(None);
+    };
+    let Some(app) = spaces.of(&login) else {
+        return Ok(None);
+    };
+    let is_live = is_signed_in(&app.db(), &login, device, token, unix_now())?;
+    Ok(is_live.then_some(Account { login, app, token }))
+}
+
 /// answers every request.
 pub fn handle(spaces: &Spaces, request: &Request) -> Response {
     let config = &spaces.main.config;
@@ -201,7 +234,7 @@ fn route(spaces: &Spaces, request: &Request) -> Response {
             false => Response::new(500, "text/plain", "database is not answering"),
         };
     }
-    let (login, app) = match check(spaces, request) {
+    let (device, app) = match check(spaces, request) {
         Ok(found) => found,
         Err(reason) => return Response::new(403, "text/plain; charset=utf-8", reason),
     };
@@ -223,39 +256,63 @@ fn route(spaces: &Spaces, request: &Request) -> Response {
             Response::new(200, "image/svg+xml", include_str!("../web/icon.svg"))
         }
         ("POST", "/api/signin") => {
-            enter(app, &login, request).unwrap_or_else(|e| to_response(Err(e)))
+            enter(spaces, &device, request).unwrap_or_else(|e| to_response(Err(e)))
         }
         ("POST", "/api/setup/start" | "/api/setup/finish") => {
-            set_up(app, &login, request).unwrap_or_else(|e| to_response(Err(e)))
+            set_up(spaces, &device, request).unwrap_or_else(|e| to_response(Err(e)))
         }
-        _ => private(app, &login, request).unwrap_or_else(|e| to_response(Err(e))),
+        _ => match signed_in(spaces, &device, request) {
+            Ok(Some(account)) => private(&account, request),
+            Ok(None) => locked(app, &device),
+            Err(error) => Err(error.into()),
+        }
+        .unwrap_or_else(|e| to_response(Err(e))),
     }
 }
 
-/// signs in with a code.
-fn enter(app: &App, login: &str, request: &Request) -> Result<Response, Refusal> {
+/// signs in with an email and a code, from any device that may use the app.
+fn enter(spaces: &Spaces, device: &str, request: &Request) -> Result<Response, Refusal> {
     let body = Json::parse(&request.body).unwrap_or(Json::Null);
     let code = body.get("code").str().unwrap_or_default();
-    match sign_in(&app.db(), &app.config, login, code, unix_now())? {
+    let typed = body.get("email").str().unwrap_or_default().trim();
+    let login = match typed {
+        // the page fills in the device's own, so an empty box means that too
+        "" => device.to_string(),
+        typed => typed.to_lowercase(),
+    };
+    let login = login.as_str();
+    let Some(app) = spaces.of(login) else {
+        eprintln!("⚠️ WARNING: {device} tried an email that has no account");
+        return refuse(400, NO_MATCH);
+    };
+    let attempt = sign_in(&app.db(), &app.config, login, device, code, unix_now())?;
+    match attempt {
+        // only the person's own device is told that nothing is set up yet
+        Attempt::NotSetUp if login != device => refuse(400, NO_MATCH),
         Attempt::Welcome(token) => {
             let mut response = to_response(Ok(obj([("ok", true.into())])));
-            set_cookie(&app.config, &mut response, &token);
-            println!("🔑 SIGN IN: {login}");
+            set_cookie(&app.config, &mut response, &ticket(login, &token));
+            if login == device {
+                println!("🔑 SIGN IN: {login}");
+            } else {
+                println!("🔑 SIGN IN: {login}, on a device of {device}");
+            }
             Ok(response)
         }
         problem => refuse_attempt(login, &problem),
     }
 }
 
+/// the same words for a wrong code and an unknown email, so neither gives the other away
+const NO_MATCH: &str =
+    "That didn't work. Check the email, or wait for the next code and try again.";
+
 /// explains why a code didn't get anyone in.
 fn refuse_attempt<T>(login: &str, problem: &Attempt) -> Result<T, Refusal> {
     match problem {
         Attempt::Wrong => {
             eprintln!("⚠️ WARNING: wrong code for {login}");
-            refuse(
-                400,
-                "That code didn't work. Wait for the next one and try again.",
-            )
+            refuse(400, NO_MATCH)
         }
         Attempt::Locked(seconds) => {
             eprintln!("⚠️ WARNING: sign-in for {login} is locked for {seconds} more seconds");
@@ -275,18 +332,24 @@ fn refuse_attempt<T>(login: &str, problem: &Attempt) -> Result<T, Refusal> {
 }
 
 /// lets a person with a separate space set up their own authenticator. the main space already
-/// holds data, so there it takes the server's terminal.
-fn set_up(app: &App, login: &str, request: &Request) -> Result<Response, Refusal> {
+/// holds data, so there it takes the server's terminal. the first one takes the person's own
+/// device, or anyone in the family could claim the space.
+fn set_up(spaces: &Spaces, device: &str, request: &Request) -> Result<Response, Refusal> {
     const ASK: &str = "An authenticator is already set up. Sign in with it, or ask whoever runs the server for a new one.";
+    let account = signed_in(spaces, device, request)?;
+    let known = account.is_some();
+    let login = account.map_or_else(|| device.to_string(), |account| account.login);
+    let login = login.as_str();
+    let Some(app) = spaces.of(login) else {
+        return refuse(403, ASK);
+    };
     if app.owner.is_none() {
         return refuse(403, "Set up this login on the server, with sprout enroll.");
     }
     let body = Json::parse(&request.body).unwrap_or(Json::Null);
     let code = body.get("code").str().unwrap_or_default();
-    let token = request.cookie(cookie_name(&app.config)).unwrap_or_default();
     let now = unix_now();
     let db = app.db();
-    let known = is_signed_in(&db, login, token, now)?;
     if request.path == "/api/setup/start" {
         return match session::start_setup(&db, &app.config, login, known, code, now)? {
             Setup::Done(setup) => Ok(to_response(Ok(setup))),
@@ -294,11 +357,11 @@ fn set_up(app: &App, login: &str, request: &Request) -> Result<Response, Refusal
             Setup::NotAllowed | Setup::Expired => refuse(403, ASK),
         };
     }
-    match session::finish_setup(&db, &app.config, login, known, code, now)? {
+    match session::finish_setup(&db, &app.config, login, device, known, code, now)? {
         Setup::Done(token) => {
             println!("🔑 SETUP: {login} set up an authenticator");
             let mut response = to_response(Ok(obj([("ok", true.into())])));
-            set_cookie(&app.config, &mut response, &token);
+            set_cookie(&app.config, &mut response, &ticket(login, &token));
             Ok(response)
         }
         Setup::Refused(problem) => refuse_attempt(login, &problem),
@@ -310,25 +373,27 @@ fn set_up(app: &App, login: &str, request: &Request) -> Result<Response, Refusal
     }
 }
 
-/// everything that needs a session. any address added below is covered.
-fn private(app: &Arc<App>, login: &str, request: &Request) -> Result<Response, Refusal> {
-    let token = request.cookie(cookie_name(&app.config)).unwrap_or_default();
-    if !is_signed_in(&app.db(), login, token, unix_now())? {
-        let db = app.db();
-        let mut answer = vec![
-            ("error".to_string(), "Sign in to continue.".into()),
-            ("login".to_string(), login.into()),
-            ("enrolled".to_string(), is_enrolled(&db, login)?.into()),
-        ];
-        if app.owner.is_some() && session::is_unclaimed(&db, login)? {
-            answer.push(("setup".to_string(), true.into()));
-        }
-        if has_demo_code(&db, &app.config)? {
-            answer.push(("code".to_string(), DEMO_CODE.into()));
-        }
-        let body = Json::Obj(answer).to_string();
-        return Ok(Response::new(401, "application/json", body));
+/// what someone without a session gets: whose device this is, and whether they can set it up.
+fn locked(app: &App, device: &str) -> Result<Response, Refusal> {
+    let db = app.db();
+    let mut answer = vec![
+        ("error".to_string(), "Sign in to continue.".into()),
+        ("login".to_string(), device.into()),
+        ("enrolled".to_string(), is_enrolled(&db, device)?.into()),
+    ];
+    if app.owner.is_some() && session::is_unclaimed(&db, device)? {
+        answer.push(("setup".to_string(), true.into()));
     }
+    if has_demo_code(&db, &app.config)? {
+        answer.push(("code".to_string(), DEMO_CODE.into()));
+    }
+    let body = Json::Obj(answer).to_string();
+    Ok(Response::new(401, "application/json", body))
+}
+
+/// everything that needs a session. any address added below is covered.
+fn private(account: &Account, request: &Request) -> Result<Response, Refusal> {
+    let Account { login, app, token } = account;
     Ok(match (request.method.as_str(), request.path.as_str()) {
         ("POST", "/api/signout") => {
             sign_out(&app.db(), token)?;
@@ -345,6 +410,7 @@ fn private(app: &Arc<App>, login: &str, request: &Request) -> Result<Response, R
             }
             Err(error) => to_response(Err(error.into())),
         },
+        ("GET", "/api/me") => to_response(Ok(obj([("login", login.as_str().into())]))),
         ("GET", _) => to_response(read(app, request)),
         ("POST", _) => to_response(write(app, request)),
         _ => Response::new(405, "text/plain", "not supported"),

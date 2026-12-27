@@ -51,7 +51,8 @@ def test_codes_are_checked(app: App) -> None:
     name, *flags = headers["Set-Cookie"].split("; ")
     assert status == 200 and name.startswith("__Host-sprout=")
     assert set(flags) == {"Path=/", "HttpOnly", "SameSite=Strict", "Secure"}
-    token = name.split("=")[1]
+    # the part before the dot only says which account it is
+    token = name.split("=")[1].split(".")[1]
     assert token not in str(app.sql("SELECT * FROM sessions")) and token not in text
     # signing in is a change like any other, so it needs our own page too
     assert app.raw("POST", "/api/signin", {**app.owner("POST"), "Origin": "https://evil.example"}, "{}")[0] == 403
@@ -167,6 +168,18 @@ def test_data_from_the_old_name_still_opens(app: App) -> None:
     app.start()
     assert [bank["id"] for bank in app.get("/api/accounts")["banks"]] == ["checkingbank"]
     assert not (app.folder / "sprout-production.db").exists()
+
+
+def test_sessions_from_before_email_sign_in_end(app: App) -> None:
+    """an older database gains what it lacks, and its data stays."""
+    app.connect("visabank", ["3333"])
+    app.stop()
+    app.sql("DROP TABLE sessions; CREATE TABLE sessions (id TEXT PRIMARY KEY, login TEXT NOT NULL,"
+            " created_at INTEGER NOT NULL, used_at INTEGER NOT NULL)")
+    app.start()
+    assert app.raw("GET", "/api/home", app.owner())[0] == 401
+    app.sign_in(code(app.secret, 1))
+    assert [bank["id"] for bank in app.get("/api/accounts")["banks"]] == ["visabank"]
 
 
 def test_plaid_script_is_contained(app: App) -> None:

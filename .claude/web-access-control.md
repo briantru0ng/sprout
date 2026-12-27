@@ -10,7 +10,7 @@ makes sure people can read or change only their own space.
 
 ## Behavior
 - tailscale serve adds `Tailscale-User-Login`, and it must be in `ALLOWED_LOGINS` or
-  `SEPARATE_LOGINS`. it decides which space the request gets, see `family-spaces.md`
+  `SEPARATE_LOGINS`. it says whose device it is. the session decides which space the request gets
 - the host must be `PUBLIC_URL`'s, and posts need its origin and a json body
 - every `/api/` address except `/api/signin` and `/api/setup/` also needs a session, see `auth-authenticator-codes.md`
 - pages themselves hold no data and load without a session. `/healthz` needs no login at all

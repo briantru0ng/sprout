@@ -6,7 +6,7 @@ gives each family member a private space on the same server, which they set up t
 ## Where it lives
 - `src/config.rs`: `SEPARATE_LOGINS`, and each person's file and key
 - `src/sync.rs`: `Spaces`, `App` (one per space), `Turns`, and `access` for plaid keys
-- `src/api.rs`: `check` picks the space, `set_up` the authenticator, `save_keys` the plaid keys
+- `src/api.rs`: `check` says whose device it is, `signed_in` picks the space, `set_up` the authenticator, `save_keys` the plaid keys
 - `src/session.rs`: `start_setup` and `finish_setup`
 - `web/app.js`: `firstVisit`, `enrolling`, `plaidForm`, `ownSpace`
 - `tests/test_spaces.py`: coverage
@@ -14,7 +14,8 @@ gives each family member a private space on the same server, which they set up t
 ## Behavior
 - `ALLOWED_LOGINS` share the main space, with the plaid keys in `.env`. each login in
   `SEPARATE_LOGINS` has its own database, plaid keys and authenticator
-- the first visit shows a qr code. it works only while the space has no authenticator and no banks
+- any allowed device can sign in to any account by email, see `auth-authenticator-codes.md`
+- the first visit from a person's own device shows a qr code. it works only while the space has no authenticator and no banks
 - replacing an authenticator in the browser takes a session and a code from the old one
 - plaid keys are saved only after plaid accepts them, and never sent back to the page
 - the client id can't change while banks are connected, because their tokens belong to it

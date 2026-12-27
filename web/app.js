@@ -108,6 +108,13 @@ async function act(work) {
   }
 }
 
+/** says whose accounts are on screen, since a device can be shared. */
+function who(login) {
+  const line = document.getElementById("who");
+  line.textContent = login;
+  line.title = login;
+}
+
 /** shows or hides what only makes sense while signed in. */
 function signedIn(yes) {
   document.querySelector("header").hidden = !yes;
@@ -195,7 +202,34 @@ function firstVisit(login) {
     el("p", {}, `This is a new, private space for ${login}. Nobody else who uses Sprout can open it.`),
     el("p", { class: "quiet" }, "Whoever runs this server holds the key to its files, so they could still read them."),
     el("p", {}, "You need an authenticator app, like Microsoft Authenticator, on your phone."),
-    problem, el("button", { class: "main" }, "Show my QR code")));
+    problem, el("button", { class: "main" }, "Show my QR code"),
+    el("button", { type: "button", class: "plain", onclick: () => signIn({ login: "", setup: login }) }, "Sign in to another account")));
+}
+
+/** the sign-in page: an email, and the code from that person's authenticator. */
+function signIn({ login, code, setup, missing }) {
+  const problem = problemLine();
+  const email = el("input", { type: "text", id: "email", value: login, inputmode: "email", autocomplete: "username", autocapitalize: "none", spellcheck: "false", maxlength: 254, required: true });
+  const input = codeInput("code");
+  const submit = submitting(problem, async () => {
+    try {
+      await ask("/api/signin", { email: email.value.trim(), code: input.value });
+    } catch (error) {
+      input.value = "";
+      input.focus();
+      throw error;
+    }
+    await show();
+  });
+  main.replaceChildren(door("form", { onsubmit: submit }, el("h1", {}, "Sign in"),
+    code ? el("p", { class: "quiet" }, `This is a demo. The code is ${code}.`) : null,
+    el("label", { for: "email" }, code ? "Account" : "Email"), email,
+    el("label", { for: "code" }, code ? "6-digit code" : "6-digit code from your authenticator app"), input, problem,
+    el("button", { class: "main" }, "Sign in"),
+    setup ? el("button", { type: "button", class: "plain", onclick: () => firstVisit(setup) }, `Set up ${setup} instead`) : null,
+    missing ? el("details", {}, el("summary", {}, `${missing} isn't set up yet`), el("p", {}, "On the server, run this and scan the code it shows:"),
+      el("pre", {}, `sudo docker compose exec sprout sprout enroll ${missing}`)) : null));
+  (login ? input : email).focus();
 }
 
 /** takes every figure off the screen and asks for a code. */
@@ -213,39 +247,14 @@ function lock({ login, enrolled, code, setup }) {
   }
   counted(0);
   synced([]);
+  who("");
   notice.textContent = "";
   signedIn(false);
   if (setup) {
     firstVisit(login);
     return;
   }
-  const again = el("button", { type: "button", onclick: show }, "Check again");
-  if (!enrolled) {
-    main.replaceChildren(door("div", {}, el("h1", {}, "Set up Microsoft Authenticator"),
-      el("p", {}, "On the server, run this and scan the code it shows:"),
-      el("pre", {}, `sudo docker compose exec sprout sprout enroll ${login}`), el("div", { class: "buttons" }, again)));
-    return;
-  }
-  const [problem, input] = [problemLine(), codeInput("code")];
-  const button = el("button", { class: "main" }, "Sign in");
-  const submit = async (event) => {
-    event.preventDefault();
-    button.disabled = true;
-    problem.textContent = "";
-    try {
-      await ask("/api/signin", { code: input.value });
-      await show();
-    } catch (error) {
-      problem.textContent = error.message;
-      input.value = "";
-      input.focus();
-    }
-    button.disabled = false;
-  };
-  main.replaceChildren(door("form", { onsubmit: submit }, el("h1", {}, "Sign in"),
-    el("p", { class: "quiet" }, code ? `This is a demo. The code is ${code}.` : `Signing in as ${login}.`),
-    el("label", { for: "code" }, code ? "6-digit code" : "6-digit code from Microsoft Authenticator"), input, problem, button));
-  input.focus();
+  signIn({ login: enrolled ? login : "", code, missing: enrolled ? null : login });
 }
 
 /** the name of a page, with its controls beside it. */
@@ -1920,7 +1929,11 @@ async function show() {
     else item.removeAttribute("aria-current");
   }
   try {
-    if (!categories.length) categories = await ask("/api/categories");
+    if (!categories.length) {
+      const [all, me] = await Promise.all([ask("/api/categories"), ask("/api/me")]);
+      categories = all;
+      who(me.login === "demo" ? "" : me.login);
+    }
     signedIn(true);
     const content = await pages[name](query);
     if (mine !== visit) return;

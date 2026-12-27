@@ -1,6 +1,7 @@
 """people with a space of their own: separate data, plaid accounts and authenticators."""
 from test_app import LOGIN, App, app, refused_start  # noqa: F401
 from fake_plaid import account, tx
+from fake_ollama import FakeOllama
 from authenticator import code, wrong
 from urllib.parse import quote
 from shutil import which
@@ -12,7 +13,7 @@ from hmac import digest
 from pytest import mark
 
 MOM, DAD = "mom@example.com", "dad@example.com"
-READS = ["home", "activity", "plan", "trends", "worth", "accounts", "ai", "categories", "goals", "loans", "loan/payees"]
+READS = ["me", "home", "activity", "plan", "trends", "worth", "accounts", "ai", "categories", "goals", "loans", "loan/payees"]
 
 
 class Person:
@@ -138,6 +139,60 @@ def test_sessions_and_codes_stay_in_their_space(app: App) -> None:
     dad.post("/api/signin", {"code": code(mom.secret)}, 400)
     dad.post("/api/signin", {"code": code(dad.secret)})
     assert dad.get("/api/home")["spent"] == 2200
+
+
+def test_signing_in_by_email_on_any_family_device(app: App) -> None:
+    """the email picks the account, whoever's device it is, and the session stays on that device."""
+    mom, dad = ready(app)
+    tablet = Person(app, LOGIN)
+    for person, spent in [(mom, 1100), (dad, 2200)]:
+        tablet.post("/api/signin", {"email": f" {person.login.upper()} ", "code": code(person.secret, 1)})
+        assert tablet.get("/api/me") == {"login": person.login}
+        assert tablet.get("/api/home")["spent"] == spent
+    # the last sign-in was dad's, so changing the account in the cookie leads nowhere
+    account, token = tablet.cookie.split("=")[1].split(".")
+    assert bytes.fromhex(account).decode() == DAD
+    forged = Person(app, LOGIN)
+    for login in [MOM, LOGIN, "stranger@example.com"]:
+        forged.cookie = f"__Host-sprout={login.encode().hex()}.{token}"
+        assert forged.ask("GET", "/api/home")[0] == 401
+    # a stolen cookie is no use on someone else's device, dad's own included
+    thief = Person(app, DAD)
+    thief.cookie = tablet.cookie
+    assert thief.ask("GET", "/api/home")[0] == 401
+    assert Person(app, "stranger@example.com").ask("POST", "/api/signin", {"email": DAD, "code": code(dad.secret)})[0] == 403
+
+
+def test_signing_in_gives_nothing_away(app: App) -> None:
+    """an unknown email, one not set up and a wrong code look the same from another device."""
+    mom, dad = family(app)
+    mom.set_up()
+    tablet = Person(app, LOGIN)
+    said = {tablet.post("/api/signin", {"email": email, "code": wrong(mom.secret)}, 400)["error"]
+            for email in [MOM, DAD, "stranger@example.com"]}
+    assert len(said) == 1
+    # another person's device can't claim a space that's still empty
+    app.post("/api/setup/start", {"email": DAD}, 403)
+    mom.post("/api/setup/start", {"email": DAD, "code": wrong(mom.secret)}, 400)
+    assert loads(dad.ask("GET", "/api/home")[1])["setup"] is True
+    # wrong codes count against the account, from any device
+    for _ in range(4):
+        tablet.ask("POST", "/api/signin", {"email": MOM, "code": wrong(mom.secret)})
+    assert mom.ask("POST", "/api/signin", {"email": MOM, "code": code(mom.secret)})[0] == 429
+
+
+def test_moving_phones_from_a_borrowed_device(app: App) -> None:
+    """it changes the account signed in, never the device owner's."""
+    mom, dad = family(app)
+    mom.set_up()
+    dad.set_up()
+    borrowed = Person(app, DAD)
+    borrowed.post("/api/signin", {"email": MOM, "code": code(mom.secret)})
+    new = borrowed.post("/api/setup/start", {"code": code(mom.secret, 1)})["secret"]
+    borrowed.post("/api/setup/finish", {"code": code(new, -1)})
+    assert borrowed.get("/api/me") == {"login": MOM} and dad.get("/api/me") == {"login": DAD}
+    assert mom.ask("GET", "/api/home")[0] == 401
+    mom.post("/api/signin", {"code": code(new)})
 
 
 def test_two_people_can_link_at_once(app: App) -> None:
@@ -321,3 +376,25 @@ def test_nightly_covers_everyone(app: App) -> None:
         raise AssertionError(synced)
     assert mom.get("/api/accounts")["banks"][0]["status"] == "needs_login"
     assert dad.get("/api/accounts")["banks"][0]["status"] == "ok"
+
+
+def test_each_space_picks_its_own_model(app: App) -> None:
+    """one person's local model is used for their space only, and outlives a restart."""
+    mom, dad = ready(app)
+    ollama = FakeOllama()
+    ollama.known = {"Pho Spot": "food.out"}
+    app.plaid.add("mombank", added=[tx("pho", "mombank-acc", 5, 0, "Pho Spot", "OTHER_OTHER")])
+    mom.post("/api/sync", {})
+    url = ollama.start()
+    mom.post("/api/ai", {"url": url, "model": "test-model"})
+    for _ in range(250):
+        if any(guess["merchant"] == "Pho Spot" for guess in mom.get("/api/home")["guesses"]):
+            break
+        sleep(0.1)
+    else:
+        raise AssertionError("mom's model never sorted anything")
+    app.stop()
+    app.start()
+    assert mom.get("/api/ai")["url"] == url
+    assert dad.get("/api/ai")["url"] == "" and app.get("/api/ai")["url"] == ""
+    dad.post("/api/ask", {"question": "x"}, 404)

@@ -65,9 +65,9 @@ The key is new each time, so empty that folder before running it again.
 
 - Every total reads the `ledger` view, so two screens can't disagree. Money is whole cents, never floats.
 - The app never moves money, and asks Plaid only for transactions.
-- A request only ever gets the `App` of the login asking. Never pass `Spaces` past `route`, or share data between spaces.
+- A request only ever gets the `App` of the account signed in. Only signing in and setup look at `Spaces`. Never pass it further, or share data between spaces.
 - Syncs and CSV downloads take turns across all spaces, because two at once might not fit in memory.
-- Getting in takes an allowed Tailscale login **and** an authenticator code. The one exception is setting up the first authenticator of a separate space that has no banks. The port stays on `127.0.0.1`, because anything that reaches it directly can fake the login header.
+- Getting in takes a device on an allowed Tailscale login **and** the authenticator code of the account named by its email. They can be two different people's. The one exception is the first authenticator of a separate space with no banks, and only from that person's own device. The port stays on `127.0.0.1`, because anything that reaches it directly can fake the login header.
 - Never change the labels passed to `derive`, or drop support for `STASH_KEY` and `stash-*.db`. Existing data would stop opening.
 - Never commit or print `.env`, keys, tokens or real transactions. Tests, examples and screenshots use demo data.
 - The local AI model never supplies a number, and can't mark anything as income or a transfer.

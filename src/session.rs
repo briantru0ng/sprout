@@ -59,17 +59,18 @@ fn wait_after(failures: i64) -> i64 {
     }
 }
 
-/// checks a code and starts a session.
+/// checks a code and starts a session, which works only from devices of this tailscale login.
 pub fn sign_in(
     db: &Db,
     config: &Config,
     login: &str,
+    device: &str,
     typed: &str,
     now: i64,
 ) -> Result<Attempt, String> {
     db.atomic(|| match verify(db, config, login, typed, now)? {
         Some(problem) => Ok(problem),
-        None => begin(db, login, now).map(Attempt::Welcome),
+        None => begin(db, login, device, now).map(Attempt::Welcome),
     })
 }
 
@@ -118,7 +119,7 @@ fn verify(
 }
 
 /// starts a session and returns its token.
-fn begin(db: &Db, login: &str, now: i64) -> Result<String, String> {
+fn begin(db: &Db, login: &str, device: &str, now: i64) -> Result<String, String> {
     db.run(
         "DELETE FROM sessions WHERE created_at <= ? OR used_at <= ?",
         &[(now - LIFETIME).into(), (now - IDLE).into()],
@@ -126,19 +127,32 @@ fn begin(db: &Db, login: &str, now: i64) -> Result<String, String> {
     let token = to_hex(&random::<32>()?);
     let stored = fingerprint(&token)?.ok_or("the new session is damaged")?;
     db.run(
-        "INSERT INTO sessions VALUES (?, ?, ?, ?)",
-        &[stored.into(), login.into(), now.into(), now.into()],
+        "INSERT INTO sessions (id, login, created_at, used_at, device) VALUES (?, ?, ?, ?, ?)",
+        &[
+            stored.into(),
+            login.into(),
+            now.into(),
+            now.into(),
+            device.into(),
+        ],
     )?;
     Ok(token)
 }
 
-/// true when the token is a live session of this login. also counts as using it.
-pub fn is_signed_in(db: &Db, login: &str, token: &str, now: i64) -> Result<bool, String> {
+/// true when the token is a live session of this login, used from where it began. also counts as using it.
+pub fn is_signed_in(
+    db: &Db,
+    login: &str,
+    device: &str,
+    token: &str,
+    now: i64,
+) -> Result<bool, String> {
     let Some(stored) = fingerprint(token)? else {
         return Ok(false);
     };
-    let sql = "SELECT created_at, used_at FROM sessions WHERE id = ? AND login = ?";
-    let rows = db.rows(sql, &[stored.as_str().into(), login.into()])?;
+    let sql = "SELECT created_at, used_at FROM sessions WHERE id = ? AND login = ? AND device = ?";
+    let values = [stored.as_str().into(), login.into(), device.into()];
+    let rows = db.rows(sql, &values)?;
     let Some(row) = rows.first() else {
         return Ok(false);
     };
@@ -314,6 +328,7 @@ pub fn finish_setup(
     db: &Db,
     config: &Config,
     login: &str,
+    device: &str,
     is_signed_in: bool,
     typed: &str,
     now: i64,
@@ -354,7 +369,7 @@ pub fn finish_setup(
             return Ok(Setup::Refused(Attempt::Wrong));
         };
         keep(db, login, sealed, step)?;
-        begin(db, login, now).map(Setup::Done)
+        begin(db, login, device, now).map(Setup::Done)
     })
 }
 

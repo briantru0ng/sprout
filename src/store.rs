@@ -163,7 +163,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
     login TEXT NOT NULL,
     created_at INTEGER NOT NULL,
-    used_at INTEGER NOT NULL
+    used_at INTEGER NOT NULL,
+    -- the tailscale login of the device it began on, the only one it works from
+    device TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
@@ -246,6 +248,11 @@ pub fn open(path: &str, key: &Key) -> Result<Db, String> {
     let has_own = "SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'own_subtype'";
     if db.rows(has_own, &[])?.is_empty() {
         db.exec("ALTER TABLE accounts ADD COLUMN own_subtype TEXT")?;
+    }
+    // a session used to belong to the device's own login. those end here, so people sign in again
+    let has_device = "SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'device'";
+    if db.rows(has_device, &[])?.is_empty() {
+        db.exec("ALTER TABLE sessions ADD COLUMN device TEXT NOT NULL DEFAULT ''")?;
     }
     // goals used to take whole accounts, which is the same as having all that's left
     let whole = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'goal_accounts'";

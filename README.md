@@ -120,10 +120,12 @@ The demo has its own login and database, and never contacts Plaid. To move on to
 
 ## Signing in
 
-It takes both an allowed Tailscale login and a code from your authenticator app. You're signed out after an hour without use, or 12 hours in total.
+Sign in with your email and a code from your authenticator app. Your email is the Tailscale login your account was set up with.
+
+Any device on an allowed Tailscale login can sign in to any account, so a shared tablet or a borrowed laptop works. Other devices can't open the page at all. A session works only on devices of the Tailscale login it began on. You're signed out after an hour without use, or 12 hours in total.
 
 - **New or lost phone:** run `sprout enroll` again as above. The old phone's codes and every open session stop working.
-- **Too many wrong codes:** after 5 in a row you wait 15 minutes, and longer each time after that. `sudo docker compose exec sprout sprout unlock <login>` ends the wait.
+- **Too many wrong codes:** after 5 in a row for one account, from any device, you wait 15 minutes, and longer each time after that. `sudo docker compose exec sprout sprout unlock <login>` ends the wait.
 - **Good codes refused:** check the server's clock with `timedatectl`. Codes depend on the time.
 
 ## Adding family members
@@ -132,13 +134,13 @@ Each person can have a private space on the same server, with their own database
 
 1. Add them to your tailnet, so they have a Tailscale login and can open the app's address.
 2. Add that login to `SEPARATE_LOGINS` in `.env`, then run `sudo docker compose up -d`.
-3. They open the app on their own device and scan the QR code it shows. You don't need to be there.
+3. They open the app on their own device, not a shared one, and scan the QR code it shows. You don't need to be there.
 4. They enter the keys of their own Plaid account, and connect a bank. The app shows the redirect address to allow in Plaid's dashboard. Their keys must be for the same `PLAID_ENV` as yours.
 
 Good to know:
 
 - **You could still read their data.** The app keeps people apart, but anyone with root on the server has the key to every file. Tell them before they connect a bank.
-- **Use separate devices.** Tailscale says whose device it is, not who is holding it. On a shared tablet, everyone opens the space of the login it's signed in with.
+- **Shared devices are fine.** Everyone signs in with their own email. Sign out when you're done, or the next person sees your accounts until the hour is up.
 - **Until they set up their authenticator,** their Tailscale login alone can claim the space. It's empty then. If someone else got there first, `sprout enroll <login>` takes it back.
 - **New phone:** they move their sign-in on the Accounts page. For a lost phone, run `sprout enroll <login>` on the server.
 - **Sharing instead:** people in `ALLOWED_LOGINS` all see the same accounts, the main ones. Moving someone from there to `SEPARATE_LOGINS` starts them with an empty space.

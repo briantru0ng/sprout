@@ -115,8 +115,17 @@ pub fn redirect_uri(config: &Config) -> String {
     format!("{}/connect", config.public_url)
 }
 
+/// plaid's id for healthequity. it offers no transactions there, only who you are, account numbers
+/// and balances
+pub const HEALTH_EQUITY: &str = "ins_133453";
+
 /// starts a bank sign-in. with a token, repairs that connection instead of making one.
-pub fn link_token(config: &Config, existing: Option<&str>) -> Result<String, PlaidError> {
+/// `is_balance` is for healthequity, which has only a balance to give.
+pub fn link_token(
+    config: &Config,
+    existing: Option<&str>,
+    is_balance: bool,
+) -> Result<String, PlaidError> {
     let mut request = body([
         ("client_name", "Sprout".into()),
         ("language", "en".into()),
@@ -126,6 +135,11 @@ pub fn link_token(config: &Config, existing: Option<&str>) -> Result<String, Pla
     ]);
     match existing {
         Some(token) => request.push(("access_token".into(), token.into())),
+        // plaid won't start with a balance alone. of what else healthequity has, identity can't be
+        // used to move money. we never ask for the identity itself
+        None if is_balance => {
+            request.push(("products".into(), vec!["identity".into()].into()));
+        }
         None => {
             // transactions only: no account numbers, no identity, nothing that moves money
             request.push(("products".into(), vec!["transactions".into()].into()));
@@ -162,6 +176,16 @@ pub fn accounts(config: &Config, token: &str) -> Result<Vec<Json>, PlaidError> {
     let answer = call(
         config,
         "/accounts/get",
+        body([("access_token", token.into())]),
+    )?;
+    Ok(answer.get("accounts").items().to_vec())
+}
+
+/// the same, asked of the bank right now. without transactions plaid never updates its own copy.
+pub fn live_accounts(config: &Config, token: &str) -> Result<Vec<Json>, PlaidError> {
+    let answer = call(
+        config,
+        "/accounts/balance/get",
         body([("access_token", token.into())]),
     )?;
     Ok(answer.get("accounts").items().to_vec())

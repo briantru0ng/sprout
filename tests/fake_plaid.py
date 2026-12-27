@@ -57,7 +57,7 @@ class FakePlaid:
         item = body["access_token"].removeprefix("access-")
         if item in self.errors:
             return 400, {"error_code": self.errors[item], "error_message": "the bank said no"}
-        if path == "/accounts/get":
+        if path in ("/accounts/get", "/accounts/balance/get"):
             return 200, {"accounts": self.accounts[item]}
         if path == "/item/remove":
             return 200, {"request_id": "x"}

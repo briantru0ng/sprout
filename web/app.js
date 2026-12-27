@@ -11,6 +11,7 @@ const limiter = document.getElementById("limit");
 const goaler = document.getElementById("goal");
 const namer = document.getElementById("own");
 const loaner = document.getElementById("loan");
+const holder = document.getElementById("held");
 const exact = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const whole = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 let categories = [];
@@ -1012,7 +1013,7 @@ function holdings(data, since, isNew) {
         el("th", { scope: "row" }, el("div", {}, icon(KIND_ICONS[account.kind]), el("span", {}, accountName(account), el("small", { class: "quiet" }, [account.bank, account.subtype].filter(Boolean).join(", "))))),
         isNew ? null : el("td", { class: "quiet" }, moved(account.balance - account.before)),
         el("td", {}, `${money(account.balance)}${account.kind === "owed" ? " owed" : ""}`))))),
-    el("p", { class: "quiet" }, "Sorted into kinds by the type your bank reports and by the account's name."));
+    el("p", { class: "quiet" }, "Sorted into kinds by the type your bank reports, or the one you chose, and by the account's name."));
 }
 
 /** the budget page: limits for each group, and the bills that come back. */
@@ -1471,9 +1472,144 @@ async function accounts() {
         el("span", {}, accountName(account), account.type === "depository" ? typePicker(account) : el("small", { class: "quiet" }, ` ${account.subtype}`)))),
         el("td", {}, account.balance === null ? "–" : `${money(account.balance)}${owed ? " owed" : ""}`));
     }))))));
+  const typed = data.accounts.filter((account) => account.bank === "manual");
+  if (typed.length) banks.push(card("entered", "Accounts you entered", 12, heldList(typed, data)));
   return [el("div", { class: "bank-head bank" }, el("div", { class: "grow" }, el("h1", {}, "Accounts"),
     el("p", { class: "quiet" }, `${data.banks.length} bank connection${data.banks.length === 1 ? "" : "s"} used. Plaid's free plan allows 10 in total, and disconnecting doesn't give one back.`)),
-  el("div", { class: "buttons" }, el("a", { href: "/api/export.csv", class: "button", download: true }, icon("download"), "Download everything as CSV"), el("a", { class: "button-link", href: "/connect" }, icon("plus"), "Connect a bank"), editLayout())), board("accounts", banks)];
+  el("div", { class: "buttons" }, el("a", { href: "/api/export.csv", class: "button", download: true }, icon("download"), "Download everything as CSV"), el("a", { class: "button-link", href: "/connect" }, icon("plus"), "Connect a bank"), el("button", { type: "button", onclick: () => setHeld(data) }, "Add by hand"), editLayout())), board("accounts", banks)];
+}
+
+/** kinds of account you can enter, by the type and subtype they are kept as. */
+const HELD = [["health", "Health savings (HSA)", "hsa"], ["retire", "Retirement", "retirement"], ["invest", "Investments", "brokerage"], ["cash", "Cash or savings", "savings"], ["other", "Something else", ""]];
+
+/** a day of the month, like 1st or 22nd. */
+const nth = (day) => `${day}${{ one: "st", two: "nd", few: "rd" }[new Intl.PluralRules("en", { type: "ordinal" }).select(day)] ?? "th"}`;
+/** the same, with negative days counted from the end. the 31st is the last day in every month. */
+const monthDay = (day) => day === -1 || day === 31 ? "last day" : day < 0 ? `${nth(-day)} to last day` : nth(day);
+
+/** accounts entered by hand, each with the day its balance was true. */
+function heldList(list, data) {
+  const basis = ({ rate, of }) => !rate ? "" : `, ${Math.abs(rate) / 1000}% ${of ? `a month of ${placeName(data, data.accounts.find((one) => one.id === of))}` : "a year"}`;
+  return el("section", { class: "card" },
+    el("div", { class: "bank-head" }, el("span", { class: "chip" }, icon("wallet")), el("div", { class: "grow" }, el("h2", {}, "Accounts you entered"), el("p", { class: "quiet" }, "These don't sync. Update them now and then."))),
+    el("table", { class: "sheet" }, el("tbody", {}, list.map((account) => {
+      const [kind, name] = HELD.find(([, , subtype]) => subtype === account.subtype) ?? HELD.at(-1);
+      return el("tr", {}, el("th", { scope: "row" }, el("div", {}, icon(KIND_ICONS[kind]),
+        el("span", {}, account.name, el("small", { class: "quiet" }, ` ${name}, ${account.monthly.length ? `${money(account.entered)} on ${fullDay(account.as_of)}, and since then:` : `as of ${fullDay(account.as_of)}`}`),
+          account.monthly.length ? el("ul", { class: "owing" }, account.monthly.map((one) => el("li", {},
+            el("span", {}, one.name || ((one.rate || one.amount) < 0 ? "Money out" : "Money in"), el("span", { class: "quiet" }, `${basis(one)}, ${monthDay(one.day)} of each month`)),
+            el("span", { class: "amount" }, `${one.rate ? "about " : ""}${(one.rate || one.amount) < 0 ? "−" : "+"}${money(Math.abs(one.amount))}`)))) : null))),
+        el("td", {}, `${money(account.balance)} `, el("button", { type: "button", class: "plain", onclick: () => setHeld(data, account, kind), "aria-label": `Update ${account.name}` }, "Update")));
+    }))));
+}
+
+/** an account with its bank, since two banks can both call one "HSA". */
+const placeName = (data, account) => `${accountName(account)}, ${data.banks.find((bank) => bank.id === account.bank)?.name ?? "entered by you"}`;
+
+/** an account can have up to 10 monthly changes. */
+function checkMonthly() {
+  const rows = document.querySelectorAll("#held-monthly .owed");
+  rows[0].hidden = rows.length < 2;
+  document.getElementById("held-more").disabled = rows.length > 10;
+}
+
+/** adds a line for something monthly to the dialog, and returns its first box. `sources` are the accounts a fee can go by. */
+function addMonthly({ name = "", amount, day, rate, of }, sources) {
+  const box = (label, props) => el("input", { "aria-label": label, autocomplete: "off", ...props });
+  const first = box("What it is, optional", { type: "text", maxlength: 40, placeholder: "What it is" });
+  const basis = el("select", { class: "basis", "aria-label": "How it's worked out" }, el("option", { value: "set" }, "Set amount, $"), el("option", { value: "self" }, "Interest, % a year"),
+    sources.map((account) => el("option", { value: `of:${account.id}` }, `% a month of ${account.place}`)));
+  // no inputmode, because a phone's number pad has no minus sign
+  const size = box("How much, with a minus for money out", { type: "number", required: true });
+  const choices = (days) => days.map((value) => el("option", { value }, monthDay(value).replace("last day", value === -1 ? "Last day" : "last")));
+  const on = el("select", { class: "on", "aria-label": "Day of the month", required: true }, el("option", { value: "", disabled: true }, "Pick"),
+    el("optgroup", { label: "End of the month" }, choices([-1, -2, -3, -4, -5])), el("optgroup", { label: "Day of the month" }, choices(Array.from({ length: 30 }, (_, at) => at + 1))));
+  const fit = () => {
+    const isSet = basis.value === "set";
+    setProps(size, { min: isSet ? -1000000 : -100, max: isSet ? 1000000 : 100, step: isSet ? 0.01 : 0.001, placeholder: isSet ? "-1.00" : basis.value === "self" ? "0.1" : "-0.03" });
+  };
+  basis.onchange = () => { size.value = ""; fit(); };
+  first.value = name;
+  basis.value = of ? `of:${of}` : rate ? "self" : "set";
+  fit();
+  size.value = rate ? rate / 1000 : amount === undefined ? "" : amount / 100;
+  on.value = day === 31 ? -1 : day ?? "";
+  const row = el("div", { class: "owed" }, first, size, on, el("button", { type: "button", class: "plain", "aria-label": "Take this off", onclick: () => { row.remove(); checkMonthly(); } }, "×"), basis);
+  document.getElementById("held-monthly").append(row);
+  checkMonthly();
+  return first;
+}
+
+/** adds an account by hand, or changes one. */
+function setHeld(data, account, kind = "health") {
+  const part = (name) => document.getElementById(`held-${name}`);
+  const now = new Date();
+  const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((number) => String(number).padStart(2, "0")).join("-");
+  part("title").textContent = account ? account.name : "New account";
+  part("name").value = account?.name ?? "";
+  part("kind").replaceChildren(...HELD.map(([value, name]) => el("option", { value }, name)));
+  part("kind").value = kind;
+  // left empty, so that a rename doesn't pass for a fresh balance
+  part("balance").value = "";
+  part("balance").required = !account;
+  part("balance").placeholder = account ? `Leave empty to keep ${money(account.entered)}` : "";
+  // a fee can go by any account but this one and what is owed
+  const used = (account?.monthly ?? []).map((one) => one.of);
+  const isOpen = ({ bank }) => bank === "manual" || data.banks.some(({ id, status }) => id === bank && status !== "disconnected");
+  const sources = data.accounts.filter((one) => one.id !== account?.id && !["credit", "loan"].includes(one.type) && (isOpen(one) || used.includes(one.id)))
+    .map((one) => ({ ...one, place: placeName(data, one) }));
+  part("monthly").replaceChildren(el("div", { class: "owed quiet", "aria-hidden": "true" }, ["What", "How much", "Day"].map((name) => el("span", {}, name))));
+  for (const one of account?.monthly ?? []) addMonthly(one, sources);
+  checkMonthly();
+  part("more").onclick = () => addMonthly({}, sources).focus();
+  // the account its investments are in, which is the one the first fee goes by
+  const invested = part("invested");
+  const fee = () => [...part("monthly").querySelectorAll(".basis")].find((basis) => basis.value.startsWith("of:"));
+  const match = () => { invested.value = fee()?.value.slice(3) ?? ""; };
+  invested.replaceChildren(el("option", { value: "" }, "Not invested, or not in Sprout"), ...sources.map((one) => el("option", { value: one.id }, one.place)));
+  invested.onchange = () => {
+    const basis = fee();
+    if (!invested.value) basis?.closest(".owed").remove();
+    else if (basis) basis.value = `of:${invested.value}`;
+    // healthequity's own fee and day. both can be changed in the line
+    else addMonthly({ name: "Investment fee", rate: -30, of: invested.value, day: 7 }, sources);
+    checkMonthly();
+  };
+  part("monthly").onchange = match;
+  part("monthly").onclick = match;
+  match();
+  const onlyHealth = () => { part("where").hidden = part("kind").value !== "health" || !sources.length; };
+  part("kind").onchange = () => {
+    onlyHealth();
+    if (part("where").hidden && invested.value) { invested.value = ""; invested.onchange(); }
+  };
+  onlyHealth();
+  // with one other hsa there is little doubt that it holds the invested part
+  const likely = sources.filter((one) => /\bhsa\b|health savings/i.test(`${one.subtype} ${one.name}`));
+  if (!account && likely.length === 1) { invested.value = likely[0].id; invested.onchange(); }
+  part("connect").hidden = Boolean(account);
+  part("day").max = today;
+  part("day").value = today;
+  part("detail").textContent = "For an account Plaid can't connect, like a HealthEquity HSA. Copy the balance from its site. An older date fills in the past, so your net worth line can reach further back. Give fees a minus sign, like -1. A percentage goes by the average balance of the month that just ended. Monthly changes count from the newest balance you typed, so type a new one now and then to correct it.";
+  part("remove").hidden = !account;
+  holder.onclose = () => {
+    if (holder.returnValue === "remove" && confirm(`Remove ${account.name} and its past balances?`)) act(() => ask("/api/account/remove", { id: account.id }));
+    if (holder.returnValue !== "save") return;
+    const typed = part("balance").value;
+    const monthly = [...part("monthly").querySelectorAll(".owed:not(.quiet)")].map((row) => {
+      const [name, size] = row.querySelectorAll("input");
+      const basis = row.querySelector(".basis").value;
+      const line = { name: name.value, day: Number(row.querySelector(".on").value) };
+      if (basis === "set") return { ...line, amount: Math.round(size.valueAsNumber * 100) };
+      return { ...line, rate: Math.round(size.valueAsNumber * 1000), of: basis === "self" ? null : basis.slice(3) };
+    });
+    act(() => ask("/api/account", {
+      id: account?.id ?? "", name: part("name").value, kind: part("kind").value,
+      balance: typed === "" ? null : Math.round(Number(typed) * 100), as_of: part("day").value, monthly,
+    }));
+  };
+  holder.returnValue = "";
+  holder.showModal();
 }
 
 /** a loan's own name, or its place on the bill. */
@@ -1927,6 +2063,7 @@ async function show() {
 // plain buttons, so that enter in the amount box saves instead of pressing the first one
 for (const button of document.querySelectorAll("dialog .cancel")) button.addEventListener("click", () => button.closest("dialog").close(""));
 document.getElementById("goal-remove").addEventListener("click", () => goaler.close("remove"));
+document.getElementById("held-remove").addEventListener("click", () => holder.close("remove"));
 document.getElementById("loan-remove").addEventListener("click", () => loaner.close("remove"));
 document.getElementById("limit-remove").addEventListener("click", () => limiter.close("remove"));
 window.addEventListener("hashchange", () => { notice.textContent = ""; show(); });

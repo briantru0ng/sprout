@@ -5,6 +5,7 @@ use crate::categories::{
     is_within,
 };
 use crate::date::{Day, format, month_start, parse, to_ymd};
+use crate::held::{self, Size};
 use crate::sqlite::{Db, Row, Val};
 use std::collections::HashMap;
 use crate::transfers::MAX_GAP;
@@ -584,11 +585,31 @@ pub fn activity(db: &Db, request: &Request, today: Day) -> Result<Json, String> 
 }
 
 /// accounts under their banks.
-pub fn accounts(db: &Db) -> Result<Json, String> {
-    let sql = "SELECT id, item_id, name, mask, type, subtype, balance, currency, own_subtype
-        FROM accounts WHERE id NOT IN (SELECT account_id FROM loans) ORDER BY type, name";
-    let accounts = db.rows(sql, &[])?.into_iter().map(|row| {
-        obj([
+pub fn accounts(db: &Db, today: Day) -> Result<Json, String> {
+    let sql = "SELECT a.id, a.item_id, a.name, a.mask, a.type, a.subtype, a.balance, a.currency,
+            a.own_subtype, h.as_of, h.balance
+        FROM accounts a LEFT JOIN held h ON h.account_id = a.id
+        WHERE a.id NOT IN (SELECT account_id FROM loans) ORDER BY a.type, a.name";
+    let mut accounts = Vec::new();
+    for row in db.rows(sql, &[])? {
+        let mut monthly = Vec::new();
+        for one in held::monthly(db, &row.text(0))? {
+            // with a rate, the amount is what it came to last time
+            let amount = one.latest(db, &row.text(0), today)?;
+            let (rate, of) = match one.size {
+                Size::Set(_) => (None, None),
+                Size::Yearly(rate) => (Some(rate), None),
+                Size::Of(account, rate) => (Some(rate), Some(account)),
+            };
+            monthly.push(obj([
+                ("name", one.name.into()),
+                ("amount", amount.into()),
+                ("day", one.day.into()),
+                ("rate", rate.into()),
+                ("of", of.into()),
+            ]));
+        }
+        accounts.push(obj([
             ("id", row.text(0).into()),
             ("bank", row.text(1).into()),
             ("name", row.text(2).into()),
@@ -598,12 +619,13 @@ pub fn accounts(db: &Db) -> Result<Json, String> {
             ("balance", row.opt_int(6).into()),
             ("currency", row.text(7).into()),
             ("own_subtype", row.opt_text(8).into()),
-        ])
-    });
-    Ok(obj([
-        ("banks", banks(db)?),
-        ("accounts", accounts.collect::<Vec<Json>>().into()),
-    ]))
+            // only for one entered by hand: the newest balance typed, and what changes it monthly
+            ("as_of", row.opt_int(9).map(format).into()),
+            ("entered", row.opt_int(10).into()),
+            ("monthly", monthly.into()),
+        ]));
+    }
+    Ok(obj([("banks", banks(db)?), ("accounts", accounts.into())]))
 }
 
 /// the categories to choose from, under their groups: the built-in ones, then yours. an icon or a

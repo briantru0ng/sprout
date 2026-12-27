@@ -62,7 +62,7 @@ The key is new each time, so empty that folder before running it again.
 ## Rules that must hold
 
 - Every total reads the `ledger` view, so two screens can't disagree. Money is whole cents, never floats.
-- The app never moves money, and asks Plaid only for transactions.
+- The app never moves money, and asks Plaid only for transactions. HealthEquity is the one exception: it has none, so its sign-in asks for `identity`, the least Plaid allows, and only the balance is ever fetched.
 - Getting in takes an allowed Tailscale login **and** an authenticator code. The port stays on `127.0.0.1`, because anything that reaches it directly can fake the login header.
 - Never change the labels passed to `derive`, or drop support for `STASH_KEY` and `stash-*.db`. Existing data would stop opening.
 - Never commit or print `.env`, keys, tokens or real transactions. Tests, examples and screenshots use demo data.

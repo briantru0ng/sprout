@@ -1,10 +1,11 @@
 //! who may ask, and what each address does.
 
 use crate::session::{Attempt, DEMO_CODE, has_demo_code, is_enrolled, is_signed_in, sign_in, sign_out};
-use crate::plaid::{PlaidError, exchange, link_token, remove};
+use crate::plaid::{HEALTH_EQUITY, PlaidError, exchange, link_token, remove};
 use crate::categories::{is_income, is_income_sql, is_move};
 use crate::store::{match_transfers, meta, set_meta, set_subtype};
 use crate::loans::{self, Loan, MAX_LOANS};
+use crate::held::{self, Held, MAX_HELD, MAX_MONTHLY, Monthly, Size};
 use crate::own::{COLORS, MAX_HEADS, MAX_OWN, Names, is_choice};
 use crate::goals::{self, Goal, MAX_GOALS, Part};
 use crate::date::{local_now, parse, unix_now};
@@ -48,6 +49,9 @@ const MAX_RATE: i64 = 100_000;
 
 /// payments older than this aren't in the bank's history, so an older balance would be too high
 const MAX_LOAN_DAYS: i64 = 730;
+
+/// ten years back is plenty for an old balance, and stops a mistyped year
+const MAX_HELD_DAYS: i64 = 3650;
 
 /// a goal's, loan's or category's name has to fit on a phone
 const MAX_NAME: usize = 40;
@@ -313,7 +317,7 @@ fn read(app: &App, request: &Request) -> Answer {
         "/api/plan" => Ok(plan::plan(&app.db(), today)?),
         "/api/trends" => Ok(trends(&app.db(), today)?),
         "/api/worth" => Ok(worth(&app.db(), request, today)?),
-        "/api/accounts" => Ok(report::accounts(&app.db())?),
+        "/api/accounts" => Ok(report::accounts(&app.db(), today)?),
         "/api/ai" => Ok(ai_status(app)),
         "/api/categories" => Ok(report::categories(&app.db())?),
         "/api/goals" => Ok(goals::goals(&app.db(), today)?),
@@ -342,6 +346,8 @@ fn write(app: &Arc<App>, request: &Request) -> Answer {
         "/api/loan" => save_loan(app, &body),
         "/api/loan/remove" => remove_loan(app, &body),
         "/api/limit" => set_limit(app, &body),
+        "/api/account" => save_held(app, &body),
+        "/api/account/remove" => remove_held(app, &body),
         "/api/account/type" => set_type(app, &body),
         "/api/transfer" => decide_transfer(app, &body),
         "/api/guesses" => accept_guesses(app, &body),
@@ -749,6 +755,114 @@ fn remove_loan(app: &App, body: &Json) -> Answer {
     Ok(obj([("ok", true.into())]))
 }
 
+/// one thing that comes or goes every month in an account entered by hand.
+fn held_monthly(one: &Json) -> Result<Monthly, Refusal> {
+    let name = one.get("name").str().unwrap_or_default().trim();
+    if name.chars().count() > MAX_NAME || name.contains(char::is_control) {
+        return refuse(400, "A name can have up to 40 characters.");
+    }
+    let day = match one.get("day").int() {
+        // the end of the month can be named too, up to five days before it's over
+        Some(day) if (1..=31).contains(&day) || (-5..=-1).contains(&day) => day,
+        _ => return refuse(400, "A monthly change needs a day of the month."),
+    };
+    let size = match (one.get("rate"), one.get("of").str()) {
+        (Json::Null, _) => match one.get("amount").int() {
+            Some(cents) if cents != 0 && (-MAX_LIMIT..=MAX_LIMIT).contains(&cents) => {
+                Size::Set(cents)
+            }
+            _ => return refuse(400, "A monthly change needs an amount up to $1,000,000."),
+        },
+        (rate, of) => match rate.int() {
+            Some(rate) if rate != 0 && (-MAX_RATE..=MAX_RATE).contains(&rate) => match of {
+                Some(account) => Size::Of(account.to_string(), rate),
+                None => Size::Yearly(rate),
+            },
+            _ => return refuse(400, "A rate must be between -100% and 100%, and not 0."),
+        },
+    };
+    Ok(Monthly {
+        name: name.to_string(),
+        size,
+        day,
+    })
+}
+
+/// adds an account by hand, or changes one.
+fn save_held(app: &App, body: &Json) -> Answer {
+    let name = typed_name(body)?;
+    let kind = field(body, "kind")?;
+    if !held::is_kind(kind) {
+        return refuse(400, "Pick what kind of account it is.");
+    }
+    let id = body.get("id").str().unwrap_or_default();
+    let balance = match body.get("balance") {
+        // only a rename. without this it would look like you checked the balance today
+        Json::Null if !id.is_empty() => None,
+        balance => {
+            let cents = match balance.int() {
+                Some(cents) if (0..=MAX_TARGET).contains(&cents) => cents,
+                _ => return refuse(400, "A balance must be between $0 and $100,000,000."),
+            };
+            let today = local_now().0;
+            match body.get("as_of").str().and_then(parse) {
+                Some(day) if (today - MAX_HELD_DAYS..=today).contains(&day) => Some((day, cents)),
+                _ => return refuse(400, "Pick a date in the last ten years."),
+            }
+        }
+    };
+    let mut monthly = Vec::new();
+    for one in body.get("monthly").items() {
+        monthly.push(held_monthly(one)?);
+    }
+    if monthly.len() > MAX_MONTHLY {
+        return refuse(400, "An account can have up to 10 monthly changes.");
+    }
+    let db = app.db();
+    let known = held::all(&db)?;
+    if !id.is_empty() && !known.iter().any(|known| known == id) {
+        return refuse(404, "That account is gone. Reload the page.");
+    }
+    if id.is_empty() && known.len() >= MAX_HELD {
+        return refuse(
+            409,
+            "You've added 20 accounts, which is the most there can be. Remove one first.",
+        );
+    }
+    for one in &monthly {
+        if let Size::Of(account, _) = &one.size {
+            let sql = "SELECT 1 FROM accounts WHERE id = ?1 AND id <> ?2
+                AND type NOT IN ('credit', 'loan')";
+            if db
+                .rows(sql, &[account.as_str().into(), id.into()])?
+                .is_empty()
+            {
+                return refuse(400, "A fee can't go by that account. Pick another one.");
+            }
+        }
+    }
+    let account = Held {
+        id,
+        name,
+        kind,
+        balance,
+        monthly,
+    };
+    held::save(&db, &account, local_now().0)?;
+    Ok(obj([("ok", true.into())]))
+}
+
+/// removes an account entered by hand, never a bank's own.
+fn remove_held(app: &App, body: &Json) -> Answer {
+    let id = field(body, "id")?;
+    let db = app.db();
+    if !held::all(&db)?.iter().any(|known| known == id) {
+        return refuse(404, "That account is gone. Reload the page.");
+    }
+    held::remove(&db, id)?;
+    Ok(obj([("ok", true.into())]))
+}
+
 /// sets or removes the monthly limit of a group or of one category.
 fn set_limit(app: &App, body: &Json) -> Answer {
     let group = field(body, "group")?;
@@ -937,11 +1051,13 @@ fn start_link(app: &App, body: &Json) -> Answer {
     } else {
         Some(stored_token(app, item)?)
     };
-    let token = link_token(&app.config, existing.as_deref())?;
+    let is_balance = item.is_empty() && body.get("only").str() == Some("balance");
+    let token = link_token(&app.config, existing.as_deref(), is_balance)?;
     // kept here so the sign-in can resume after the bank sends the browser back
     let pending = obj([
         ("token", token.as_str().into()),
         ("bank", item.into()),
+        ("balance", is_balance.into()),
         ("until", (unix_now() + LINK_LIFETIME).into()),
     ]);
     set_meta(&app.db(), "link", &pending.to_string())?;
@@ -970,6 +1086,14 @@ fn finish_link(app: &Arc<App>, body: &Json) -> Answer {
     let link = stored_link(app)?;
     let repaired = link.get("bank").str().unwrap_or_default();
     let item = if repaired.is_empty() {
+        // plaid can't limit that sign-in to one place, so anything else is turned away here
+        let is_health = body.get("institution_id").str() == Some(HEALTH_EQUITY);
+        if link.get("balance").is_true() && !is_health {
+            return refuse(
+                400,
+                "That sign-in is only for HealthEquity. Use Connect a bank for the others.",
+            );
+        }
         add_bank(app, body)?
     } else {
         let sql = "UPDATE items SET status = 'ok', error = '' WHERE id = ?";

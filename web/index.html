@@ -132,6 +132,35 @@
       </div>
     </form>
   </dialog>
+  <dialog id="held" aria-labelledby="held-title">
+    <form method="dialog">
+      <h2 id="held-title"></h2>
+      <label for="held-name">Name</label>
+      <input id="held-name" type="text" maxlength="40" autocomplete="off" required>
+      <label for="held-kind">Kind of account</label>
+      <select id="held-kind" required></select>
+      <label for="held-balance">Balance, in dollars</label>
+      <input id="held-balance" type="number" inputmode="decimal" min="0" max="100000000" step="0.01">
+      <label for="held-day">Balance as of</label>
+      <input id="held-day" type="date" required>
+      <div id="held-where" class="fields">
+        <label for="held-invested">Where it's invested, like Charles Schwab</label>
+        <select id="held-invested"></select>
+      </div>
+      <fieldset>
+        <legend>What comes and goes each month (optional)</legend>
+        <div id="held-monthly"></div>
+        <button id="held-more" type="button" class="plain">Add a monthly change</button>
+      </fieldset>
+      <p id="held-detail" class="quiet"></p>
+      <p id="held-connect" class="quiet">Is it HealthEquity? You can try to <a href="/connect?only=balance">connect just its balance</a> instead.</p>
+      <div class="buttons">
+        <button class="cancel" type="button">Cancel</button>
+        <button id="held-remove" type="button">Remove account</button>
+        <button value="save" class="main">Save account</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="loan" aria-labelledby="loan-title">
     <form method="dialog">
       <h2 id="loan-title"></h2>

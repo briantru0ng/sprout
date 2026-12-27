@@ -145,6 +145,18 @@ The Net worth page sorts your accounts into cash, retirement, investments, healt
 - **Over time:** Sprout saves each balance nightly, and banks don't share older ones. The line starts the day after you connect, and only covers days when every account shown had a balance.
 - **Limits:** Sprout sees balances, not single stocks. A rise can be money you added as well as market growth.
 
+## Accounts that can't be connected
+
+Plaid doesn't support every place. HealthEquity, for one, can answer "Connectivity not supported". Press **Add by hand** on the Accounts page instead. It doesn't use a Plaid connection.
+
+- **What to enter:** a name, what kind of account it is, and its balance with the day it was true.
+- **Keeping it current:** it never syncs, so press "Update" now and then. The page shows how old each balance is.
+- **Each month:** list what comes and goes, like a $150 contribution on the 15th and a -$1 fee on the 8th, and Sprout applies them by itself. The day can also be counted from the end, like "Last day" or "3rd to last". Interest can be a rate a year on this balance. A fee can be a rate a month on another account, like -0.03% of the HSA money you have at Schwab. Choose the account under "Where it's invested" and the fee is filled in for you. If you have one other HSA connected, it's already chosen. Both go by the average balance of the month that just ended, and the page shows what each came to last time. It's an estimate, counted from the newest balance you typed, so a new balance corrects it. Changed amounts also count from that day, so type the current balance along with them.
+- **Older balances:** enter one with an earlier date to fill in the past. Until you do, your net worth line starts at the first balance you entered.
+- **In your totals:** it counts toward net worth and can hold a savings goal. It has no transactions, so it never changes your spending.
+
+**HealthEquity's balance only:** Plaid can't list its transactions, but may be able to read the balance. Press "Add by hand", then "connect just its balance", and search for "Health Equity". Plaid won't share a balance alone, so it will also ask to share your name and contact details. Sprout never fetches those. It uses one of your 10 Plaid connections, and it may fail, because HealthEquity uses passkeys. If it works, remove the account you added by hand, or your HSA counts twice.
+
 ## Student loans and other debts
 
 Some lenders can't be connected. Federal student loan servicers like MOHELA usually block it. Add those yourself with **Add a loan** on the Loans page. It doesn't use a Plaid connection.

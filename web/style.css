@@ -293,8 +293,8 @@ input[type="checkbox"] { accent-color: var(--green); }
 .splits summary { cursor: pointer; padding: 4px 0; color: var(--green); font-weight: 550; }
 .splits p { margin: 4px 0; }
 .splits > div + div { margin-top: 10px; }
-.splits .owing { list-style: none; margin: 2px 0; padding: 0 0 0 14px; border-left: 2px solid var(--rule); }
-.splits .owing li { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; border: 0; }
+.splits .owing, .sheet .owing { list-style: none; margin: 2px 0; padding: 0 0 0 14px; border-left: 2px solid var(--rule); }
+.splits .owing li, .sheet .owing li { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; border: 0; }
 .splits .owing input { width: 104px; min-height: 32px; padding: 4px 8px; text-align: right; }
 .splits .owing:has(input) li { align-items: center; }
 .splits > button.plain { margin-top: 8px; font-size: 0.8125rem; }
@@ -408,12 +408,20 @@ fieldset legend { padding: 0; }
 /* a long list of accounts scrolls, so the buttons stay in reach */
 #goal-accounts { display: grid; gap: 8px; max-height: 220px; overflow-y: auto; margin-top: 8px; padding: 2px; }
 #goal-accounts small { display: block; }
-#loan-parts { display: grid; gap: 8px; max-height: 230px; overflow-y: auto; margin: 8px 0; padding: 2px; }
+#loan-parts, #held-monthly { display: grid; gap: 8px; max-height: 230px; overflow-y: auto; margin: 8px 0; padding: 2px; }
 .owed { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.2fr) minmax(0, 0.8fr) 20px; gap: 6px; align-items: center; }
 .owed input { min-width: 0; padding-inline: 8px; }
 .owed.quiet { font-size: 0.8125rem; }
 .source { display: grid; gap: 6px; }
 .source > input { margin-left: 24px; min-width: 0; }
+.sheet .owing { margin: 6px 0 0 28px; max-width: 420px; font-size: 0.875rem; }
+/* how it's worked out gets its own line, or the bank's name wouldn't fit. the dialog scrolls instead */
+#held-monthly { gap: 14px; max-height: none; }
+#held-monthly .owed { grid-template-columns: minmax(0, 1.5fr) minmax(0, 0.9fr) minmax(0, 1.2fr) 20px; }
+#held-monthly .owed > select { min-width: 0; padding-inline: 8px 4px; }
+#held-monthly .owed > .basis { grid-column: 1 / 4; }
+@media (max-width: 480px) { #held-monthly .owed { grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.8fr) minmax(0, 1.45fr) 20px; gap: 6px 4px; } #held-monthly .owed > .on { padding-inline: 4px 0; } }
+#held { width: min(480px, calc(100vw - 32px)); }
 /* a long press moves a page, so it mustn't select text or open the link's menu */
 nav a { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 nav .held { background: var(--card); color: var(--ink); box-shadow: 0 2px 10px rgb(8 24 15 / 25%); cursor: grabbing; }

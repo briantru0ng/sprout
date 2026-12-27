@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS items (
     -- encrypted, empty once disconnected
     token TEXT NOT NULL,
     cursor TEXT NOT NULL DEFAULT '',
-    -- ok, needs_login, error or disconnected. manual for the one that holds loans entered by hand
+    -- ok, needs_login, error or disconnected. manual for the one that holds what you enter by hand
     status TEXT NOT NULL DEFAULT 'ok',
     error TEXT NOT NULL DEFAULT '',
     -- 1 once plaid has finished loading the old transactions
@@ -125,6 +125,27 @@ CREATE TABLE IF NOT EXISTS loans (
     -- the account that pays it, and the merchant key of those payments
     pays_from TEXT REFERENCES accounts(id) ON DELETE SET NULL,
     payee TEXT
+);
+-- an account entered by hand, with the newest balance typed for it. `balances` has the rest
+CREATE TABLE IF NOT EXISTS held (
+    account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    as_of INTEGER NOT NULL,
+    balance INTEGER NOT NULL
+);
+-- what changes its balance every month: a contribution, interest or a fee
+CREATE TABLE IF NOT EXISTS held_monthly (
+    account_id TEXT NOT NULL REFERENCES held(account_id) ON DELETE CASCADE,
+    place INTEGER NOT NULL,
+    -- may be empty
+    name TEXT NOT NULL,
+    -- cents, negative when money leaves. 0 when there is a rate instead
+    amount INTEGER NOT NULL,
+    -- the day of the month, or negative to count from its end
+    day INTEGER NOT NULL,
+    -- thousandths of a percent: a year of its own balance, or a month of another account's
+    rate INTEGER,
+    of_account TEXT REFERENCES accounts(id) ON DELETE CASCADE,
+    PRIMARY KEY (account_id, place)
 );
 -- the loans on one bill, each with its own rate
 CREATE TABLE IF NOT EXISTS loan_parts (
@@ -274,6 +295,17 @@ pub fn open(path: &str, key: &Key) -> Result<Db, String> {
     let has_due = "SELECT 1 FROM pragma_table_info('loan_parts') WHERE name = 'due'";
     if db.rows(has_due, &[])?.is_empty() {
         db.exec("ALTER TABLE loan_parts ADD COLUMN due INTEGER")?;
+    }
+    // what changes an account each month used to be a set amount only
+    let has_rate = "SELECT 1 FROM pragma_table_info('held_monthly') WHERE name = 'rate'";
+    if db.rows(has_rate, &[])?.is_empty() {
+        db.atomic(|| {
+            db.exec(
+                "ALTER TABLE held_monthly ADD COLUMN rate INTEGER;
+                ALTER TABLE held_monthly ADD COLUMN of_account TEXT
+                    REFERENCES accounts(id) ON DELETE CASCADE;",
+            )
+        })?;
     }
     // a loan used to be a single balance and rate
     let single = "SELECT 1 FROM pragma_table_info('loans') WHERE name = 'balance'";

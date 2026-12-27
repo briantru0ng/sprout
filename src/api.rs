@@ -2,10 +2,10 @@
 
 use crate::session::{Attempt, DEMO_CODE, has_demo_code, is_enrolled, is_signed_in, sign_in, sign_out};
 use crate::plaid::{PlaidError, exchange, link_token, remove};
-use crate::categories::{GROUPS, is_income, is_income_sql, is_move};
+use crate::categories::{is_income, is_income_sql, is_move};
 use crate::store::{match_transfers, meta, set_meta, set_subtype};
 use crate::loans::{self, Loan, MAX_LOANS};
-use crate::own::{MAX_OWN, Names, is_choice};
+use crate::own::{COLORS, MAX_HEADS, MAX_OWN, Names, is_choice};
 use crate::goals::{self, Goal, MAX_GOALS, Part};
 use crate::date::{local_now, parse, unix_now};
 use crate::http::{Request, Response};
@@ -51,6 +51,9 @@ const MAX_LOAN_DAYS: i64 = 730;
 
 /// a goal's, loan's or category's name has to fit on a phone
 const MAX_NAME: usize = 40;
+
+/// the name of a drawing, or an emoji, which can take several characters
+const MAX_ICON: usize = 20;
 
 /// only /connect may load plaid's sign-in. that page shares our address, so its scripts are
 /// held to the linking requests by the path at the end of LINKING, and `isolated` keeps
@@ -331,6 +334,9 @@ fn write(app: &Arc<App>, request: &Request) -> Answer {
         "/api/category" => set_category(app, &body),
         "/api/category/save" => save_category(app, &body),
         "/api/category/remove" => remove_category(app, &body),
+        "/api/group/save" => save_head(app, &body),
+        "/api/group/remove" => remove_head(app, &body),
+        "/api/look" => set_look(app, &body),
         "/api/goal" => save_goal(app, &body),
         "/api/goal/remove" => remove_goal(app, &body),
         "/api/loan" => save_loan(app, &body),
@@ -469,7 +475,7 @@ fn save_category(app: &App, body: &Json) -> Answer {
         return Ok(obj([("slug", own.slug.as_str().into())]));
     }
     let group = field(body, "group")?;
-    if !own::is_group(group) {
+    if !names.is_group(group) {
         return refuse(400, "That group doesn't exist.");
     }
     if names.is_taken(group, name, None) {
@@ -493,6 +499,71 @@ fn remove_category(app: &App, body: &Json) -> Answer {
         return refuse(404, "That category is gone. Reload the page.");
     };
     own::remove(&db, own)?;
+    Ok(obj([("ok", true.into())]))
+}
+
+/// adds a group of your own, or renames one. what it counts as is set once, because changing it
+/// would move old purchases between spending and income.
+fn save_head(app: &App, body: &Json) -> Answer {
+    let name = typed_name(body)?;
+    let db = app.db();
+    let names = Names::load(&db)?;
+    let id = body.get("id").int();
+    if names.is_head_taken(name, id) {
+        return refuse(409, "There's already a group with this name.");
+    }
+    if let Some(id) = id {
+        let Some(head) = names.heads().iter().find(|head| head.id == id) else {
+            return refuse(404, "That group is gone. Reload the page.");
+        };
+        own::rename_head(&db, id, name)?;
+        return Ok(obj([("slug", head.slug.as_str().into())]));
+    }
+    if names.heads().len() >= MAX_HEADS {
+        return refuse(
+            409,
+            "You've added 12 groups, which is the most there can be. Remove one first.",
+        );
+    }
+    let slug = own::add_head(&db, name, body.get("is_income").is_true())?;
+    Ok(obj([("slug", slug.into())]))
+}
+
+/// removes a group you added and the categories in it.
+fn remove_head(app: &App, body: &Json) -> Answer {
+    let db = app.db();
+    let names = Names::load(&db)?;
+    let id = body.get("id").int();
+    let Some(head) = names.heads().iter().find(|head| Some(head.id) == id) else {
+        return refuse(404, "That group is gone. Reload the page.");
+    };
+    own::remove_head(&db, &names, head)?;
+    Ok(obj([("ok", true.into())]))
+}
+
+/// keeps the icon for a group or category, and the colour of a group you added. the built-in
+/// colours stay, because they were checked next to each other.
+fn set_look(app: &App, body: &Json) -> Answer {
+    let slug = field(body, "slug")?;
+    let db = app.db();
+    let names = Names::load(&db)?;
+    if !names.is_group(slug) && !names.is_known(slug) {
+        return refuse(400, "That category doesn't exist.");
+    }
+    let icon = body.get("icon").str().map(str::trim);
+    let icon = icon.filter(|icon| !icon.is_empty());
+    if icon.is_some_and(|icon| icon.chars().count() > MAX_ICON || icon.contains(char::is_control)) {
+        return refuse(
+            400,
+            "An icon can be one of the drawings, an emoji or two letters.",
+        );
+    }
+    let color = body.get("color").str();
+    let is_own = names.heads().iter().any(|head| head.slug == slug);
+    if color.is_some_and(|color| !is_own || !COLORS.contains(&color)) {
+        return refuse(400, "That color can't be used here.");
+    }
+    own::set_look(&db, slug, icon, color)?;
     Ok(obj([("ok", true.into())]))
 }
 
@@ -678,11 +749,12 @@ fn remove_loan(app: &App, body: &Json) -> Answer {
     Ok(obj([("ok", true.into())]))
 }
 
-/// sets or removes a group's monthly limit.
+/// sets or removes the monthly limit of a group or of one category.
 fn set_limit(app: &App, body: &Json) -> Answer {
     let group = field(body, "group")?;
-    if !GROUPS.iter().any(|known| known.slug == group) {
-        return refuse(400, "That group doesn't exist.");
+    let db = app.db();
+    if !Names::load(&db)?.can_limit(group) {
+        return refuse(400, "A limit needs a spending group or category.");
     }
     let amount = match body.get("amount") {
         Json::Null => None,
@@ -691,7 +763,7 @@ fn set_limit(app: &App, body: &Json) -> Answer {
             _ => return refuse(400, "A limit must be between $0.01 and $1,000,000."),
         },
     };
-    plan::set_limit(&app.db(), group, amount)?;
+    plan::set_limit(&db, group, amount)?;
     Ok(obj([("ok", true.into())]))
 }
 

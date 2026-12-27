@@ -6,7 +6,7 @@ Your own bank and card accounts in one place, read-only, on your own machine. On
 
 - **See every account together:** balances, net worth, and what came in and went out each month.
 - **Count spending once:** paying a card from checking is matched up, not counted twice.
-- **Set limits:** choose a monthly limit per group, and get a warning before you pass it.
+- **Set limits:** choose a monthly limit for any group or category, and get a warning before you pass it.
 - **Save toward something:** split a savings account between goals and watch each one fill up.
 - **Fix what's unclear:** a short list shows what needs a category or a second look.
 - **Keep it yours:** the database is encrypted and stays on your server. Sprout can't move money.
@@ -24,7 +24,7 @@ All of these show the built-in demo's made-up data.
 
 ![Net worth: totals for each kind of account, a line over time and a pie of what it's made of](docs/screenshots/net-worth.png)
 
-**Budget:** monthly limits, with a warning before you pass one, and the bills that keep coming back.
+**Budget:** limits for the groups and categories you choose, with your own icons, and the bills that keep coming back.
 
 ![Budget: limits for each spending group next to a list of monthly bills](docs/screenshots/budget.png)
 
@@ -157,7 +157,7 @@ Some lenders can't be connected. Federal student loan servicers like MOHELA usua
 
 ## Budget and trends
 
-- **Limits:** on the Budget page, set the most you want to spend on a group each month. Sprout warns you when you're heading past it, and the dashboard says when you're over.
+- **Limits:** on the Budget page, press "Add a limit" and pick a whole group, like Food, or one category, like Coffee. Groups without a limit are folded away below. Press an icon to change it. Sprout warns you when you're heading past it, and the dashboard says when you're over.
 - **Bills:** anything charged three times about a month apart is listed with its next date, and marked if it doesn't arrive.
 - **Trends:** the Cash flow page compares the last 12 months. Once there's enough history, it also compares this year with the same dates last year.
 
@@ -208,7 +208,9 @@ This page lists what Sprout can't sort by itself. To file several at once, tick 
 
 ## Your own categories
 
-When nothing fits, choose "New category…" while filing a purchase, or add one on the Budget page. Each goes inside a group, and counts toward that group's total and limit. Put one under "Money in" and it counts as income, or under "My own money moving" and it's never counted. "Other" is there for things that belong nowhere else. Removing one puts its purchases back to how they were sorted before.
+When nothing fits, choose "New category…" while filing a purchase, or add one on the Budget page. Each goes inside a group, and counts toward that group's total and limit. You can also add a whole group beside Shopping and Bills, which counts as spending or as money in. Put a category under "Money in" and it counts as income, or under "My own money moving" and it's never counted. "Other" is there for things that belong nowhere else. Removing one puts its purchases back to how they were sorted before. A group takes its categories with it.
+
+Each can have its own icon: one of the drawings, an emoji or two letters. Groups you add have a color too.
 
 ## Local AI (optional)
 
@@ -248,7 +250,7 @@ After changing `.env`, run `sudo docker compose up -d`.
 
 ## Change the groups
 
-Edit `GROUPS` in `src/categories.rs`, and `from_plaid` below it for what lands where. A test checks that every Plaid category still maps to a real one. A new group shows in grey with a plain icon until you give it a colour in `web/style.css` (`--home` and `.tint-home` show how) and an icon in `web/icons.js`.
+You can add groups on the Budget page. To change the built-in ones, edit `GROUPS` in `src/categories.rs`, and `from_plaid` below it for what lands where. A test checks that every Plaid category still maps to a real one. A new group shows in grey with a plain icon until you give it a colour in `web/style.css` (`--home` and `.tint-home` show how) and an icon in `web/icons.js`.
 
 ## Develop
 

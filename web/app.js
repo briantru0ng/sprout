@@ -1,6 +1,6 @@
 // the pages. everything from a bank is added as text, never as html.
 
-import { chip, icon, tint } from "./icons.js";
+import { PICTURES, chip, icon, lookOf, pictureOf, setLooks, symbol, tint } from "./icons.js";
 import { board, card, editLayout } from "./layout.js";
 import { el, setProps, svg } from "./dom.js";
 
@@ -109,6 +109,12 @@ function door(tag, props, ...asked) {
     el("div", { class: "door-main" }, asked, el("p", { class: "quiet door-note" }, icon("lock"), "Sprout can only read your accounts. It can't move money.")));
 }
 
+/** reads the categories, with the icons and colours you chose. */
+async function loadCategories() {
+  categories = await ask("/api/categories");
+  setLooks(categories);
+}
+
 /** takes every figure off the screen and asks for a code. */
 function lock({ login, enrolled, code }) {
   visit += 1;
@@ -120,7 +126,7 @@ function lock({ login, enrolled, code }) {
     dialog.returnValue = "";
     if (dialog.open) dialog.close();
     dialog.querySelector("form").reset();
-    for (const part of dialog.querySelectorAll("h2, p, select, #picker-merchant, #goal-accounts, #loan-parts, #loan-split")) part.replaceChildren();
+    for (const part of dialog.querySelectorAll("h2, p, select, #picker-merchant, #goal-accounts, #loan-parts, #loan-split, .look-editor")) part.replaceChildren();
   }
   counted(0);
   synced([]);
@@ -957,7 +963,8 @@ function pie(list, all, name) {
   // a spending group brings its own colour, and the other parts are numbered
   const look = (part) => part.slug ? tint(part.slug) : `part-${part.tint}`;
   // colour order, not size order, because the colours were checked against their neighbours
-  const order = (part) => part.slug ? RING.indexOf(part.slug) : part.tint === "rest" ? TINTS + 1 : part.tint;
+  // groups you added have no checked place, so they go just before the uncategorized
+  const order = (part) => part.slug ? RING.includes(part.slug) ? RING.indexOf(part.slug) : RING.length - 1.5 : part.tint === "rest" ? TINTS + 1 : part.tint;
   const slices = list.filter((part) => part.value > 0).sort((a, b) => order(a) - order(b));
   const at = (turn, far) => `${(size / 2 + far * Math.sin(turn * 2 * Math.PI)).toFixed(2)} ${(size / 2 - far * Math.cos(turn * 2 * Math.PI)).toFixed(2)}`;
   const arc = (far, from, to, sweep) => `A${far} ${far} 0 ${Math.abs(to - from) > 0.5 ? 1 : 0} ${sweep} ${at(to, far)}`;
@@ -1021,26 +1028,30 @@ async function budget() {
 /** the groups as choices. */
 const groupOptions = () => categories.map((group) => el("option", { value: group.slug }, group.name));
 
-/** the categories you added, to rename or remove. */
+/** the groups and categories you added, to change or remove. */
 function ownCategories() {
-  const list = categories.flatMap((group) => group.subs.filter((sub) => sub.own !== null).map((sub) => ({ ...sub, group })));
-  const remove = (own) => {
-    if (confirm(`Remove ${own.name}? Anything filed there goes back to how it was sorted before.`)) change("/api/category/remove", { id: own.own });
-  };
-  return el("section", { class: "card" }, el("div", { class: "card-head" }, el("h2", {}, icon("tag"), "Your categories"),
-    el("button", { type: "button", onclick: () => nameCategory() }, "Add a category")),
-  list.length ? el("table", { class: "sheet" }, el("tbody", {}, list.map((own) => el("tr", {},
-    el("th", { scope: "row" }, el("div", {}, chip(own.slug), el("span", {}, own.name, el("small", { class: "quiet" }, ` in ${own.group.name}`)))),
-    el("td", {}, el("button", { type: "button", class: "plain", onclick: () => nameCategory(own), "aria-label": `Rename ${own.name}` }, "Rename"), "\u2003",
-      el("button", { type: "button", class: "plain", onclick: () => remove(own), "aria-label": `Remove ${own.name}` }, "Remove"))))))
-    : el("p", { class: "quiet" }, "For what doesn't fit the built-in ones. Each goes inside a group and counts the way that group does."));
+  const remove = (path, own, words) => { if (confirm(`Remove ${own.name}? ${words} goes back to how it was sorted before.`)) change(path, { id: own.own }); };
+  const row = (own, kind, detail, edit, away) => el("tr", { class: kind },
+    el("th", { scope: "row" }, el("div", {}, chip(own.slug), el("span", {}, own.name, el("small", { class: "quiet" }, detail)))),
+    el("td", {}, el("button", { type: "button", class: "plain", onclick: edit, "aria-label": `Change ${own.name}` }, "Change"), "\u2003",
+      el("button", { type: "button", class: "plain", onclick: away, "aria-label": `Remove ${own.name}` }, "Remove")));
+  const inside = (group) => group.subs.filter((sub) => sub.own !== null)
+    .map((sub) => row(sub, group.own === null ? null : "inside", ` in ${group.name}`, () => setOwn("category", sub, group), () => remove("/api/category/remove", sub, "Anything filed there")));
+  // each group you added comes with what is inside it, then what you added to the built-in ones
+  const heads = categories.filter((group) => group.own !== null).flatMap((group) => [
+    row(group, null, group.spending ? " Group, counts as spending" : " Group, counts as money in", () => setOwn("group", group), () => remove("/api/group/remove", group, "Its categories go too, and anything filed there")), inside(group)]);
+  const list = [...heads, ...categories.filter((group) => group.own === null).flatMap(inside)].flat();
+  return el("section", { class: "card" }, el("div", { class: "card-head" }, el("h2", {}, icon("tag"), "Your groups and categories"),
+    el("button", { type: "button", class: "button", onclick: () => setOwn("category") }, icon("plus"), "Add")),
+  list.length ? el("table", { class: "sheet" }, el("tbody", {}, list))
+    : el("p", { class: "quiet" }, "Add a category inside a group, like Amazon in Shopping, or a whole group beside Shopping and Bills. Each can have its own icon."));
 }
 
 /** changes the list of categories, then reads it again. */
 function change(path, body) {
   return act(async () => {
     await ask(path, body);
-    categories = await ask("/api/categories");
+    await loadCategories();
   });
 }
 
@@ -1053,16 +1064,88 @@ async function fileAs(ids, category, always, name) {
   }
 }
 
-/** asks for a new category, or a new name for one. */
-function nameCategory(own) {
-  const [name, group] = ["own-name", "own-group"].map((id) => document.getElementById(id));
-  document.getElementById("own-title").textContent = own ? `Rename ${own.name}` : "New category";
+/** the colours a group you added can have, by the name in the style sheet. */
+const COLORS = [["cyan", "Cyan"], ["brown", "Brown"], ["slate", "Slate"], ["home", "Teal"], ["food", "Orange"], ["transport", "Blue"], ["shopping", "Pink"], ["fun", "Violet"], ["health", "Red"], ["bills", "Gold"], ["transfers", "Purple"], ["other", "Olive"]];
+
+/** fills a part of a dialog with the icons to choose from, and colours for a group you added. returns what to save, or null when nothing changed. */
+function lookEditor(box, slug, hasColor = false) {
+  const before = slug ? lookOf(slug) : { icon: null, color: null };
+  // a colour that no other group you added has yet
+  const unused = COLORS.find(([color]) => !categories.some((group) => group.color === color))?.[0] ?? "cyan";
+  const now = { icon: before.icon, color: hasColor ? before.color ?? unused : null };
+  const preview = el("span", { class: "chip" });
+  const typed = el("input", { type: "text", autocomplete: "off", placeholder: "🐶 or AB", "aria-label": "An emoji or two letters", oninput: () => {
+    // some emoji are many characters long, so this counts what you see
+    const letters = [...new Intl.Segmenter().segment(typed.value.trim())].map(({ segment }) => segment);
+    now.icon = letters.length ? (/^[\x20-\x7e]+$/.test(letters.slice(0, 2).join("")) ? letters.slice(0, 2) : letters.slice(0, 1)).join("") : null;
+    draw();
+  } });
+  if (before.icon && !PICTURES.includes(before.icon)) typed.value = before.icon;
+  const button = (key, value, name, ...inside) => [value, el("button", { type: "button", "aria-label": name, title: name, onclick: () => {
+    now[key] = value;
+    if (key === "icon") typed.value = "";
+    draw();
+  } }, inside)];
+  const pictures = PICTURES.map((name) => button("icon", name, name, icon(name)));
+  const colors = hasColor ? COLORS.map(([color, name]) => button("color", color, name, el("span", { class: `swatch tint-${color}` }))) : [];
+  const usual = el("button", { type: "button", class: "plain", onclick: () => { now.icon = null; typed.value = ""; draw(); } }, "Use the usual icon");
+  const draw = () => {
+    for (const [value, node] of pictures) node.setAttribute("aria-pressed", String(value === now.icon));
+    for (const [value, node] of colors) node.setAttribute("aria-pressed", String(value === now.color));
+    const color = hasColor ? `tint-${now.color}` : slug ? tint(slug) : "";
+    preview.className = `chip ${color}`;
+    // a saved icon is left out here, or taking it away would still show it
+    preview.replaceChildren(symbol(now.icon ?? (slug && !before.icon ? pictureOf(slug) : "tag")));
+    usual.hidden = !now.icon;
+  };
+  draw();
+  box.replaceChildren(el("div", { class: "look-head" }, preview, el("span", {}, "Icon"), typed, usual),
+    el("div", { class: "pictures", role: "group", "aria-label": "Icons" }, pictures.map(([, node]) => node)),
+    hasColor ? el("div", { class: "pictures colors", role: "group", "aria-label": "Colors" }, colors.map(([, node]) => node)) : "");
+  return () => now.icon === before.icon && now.color === before.color ? null : { ...now };
+}
+
+/** saves a chosen icon, then reads them all again. */
+async function saveLook(slug, look) {
+  if (look) await ask("/api/look", { slug, ...look });
+  await loadCategories();
+}
+
+/** adds a group or category, or changes one. `look` changes only the icon of a built-in one. */
+function setOwn(kind, own, inside) {
+  const part = (name) => document.getElementById(`own-${name}`);
+  const [name, group] = [part("name"), part("group")];
+  const isLook = kind === "look";
+  part("title").textContent = isLook ? `Icon for ${own.name}` : own ? `Change ${own.name}` : "Add a group or category";
+  part("kind").value = isLook ? "category" : kind;
   name.value = own?.name ?? "";
   group.replaceChildren(...groupOptions());
-  group.value = own?.group.slug ?? "other";
-  group.disabled = Boolean(own);
+  group.value = inside?.slug ?? "other";
+  part("count").value = "spending";
+  let look;
+  const fit = () => {
+    const isGroup = part("kind").value === "group";
+    // where it belongs and what it counts as are set once, or old purchases would move
+    for (const [block, isShown] of [["kinds", !own], ["names", !isLook], ["groups", !own && !isGroup], ["counts", !own && isGroup]]) {
+      part(block).hidden = !isShown;
+      for (const field of part(block).querySelectorAll("input, select")) field.disabled = !isShown;
+    }
+    look = lookEditor(part("look"), own?.slug, isGroup);
+  };
+  part("kind").onchange = fit;
+  fit();
   namer.onclose = () => {
-    if (namer.returnValue === "save") change("/api/category/save", { id: own?.own ?? null, name: name.value, group: group.value });
+    if (namer.returnValue !== "save") return;
+    const [isGroup, chosen] = [part("kind").value === "group", look()];
+    act(async () => {
+      let slug = own?.slug;
+      if (!isLook) {
+        const id = own?.own ?? null;
+        ({ slug } = await (isGroup ? ask("/api/group/save", { id, name: name.value, is_income: part("count").value === "income" })
+          : ask("/api/category/save", { id, name: name.value, group: group.value })));
+      }
+      await saveLook(slug, chosen);
+    });
   };
   namer.returnValue = "";
   namer.showModal();
@@ -1076,31 +1159,62 @@ function standing({ spent, limit, heading, usual }) {
   return [`${money(limit - spent)} left`, false];
 }
 
-/** each group's spending against its limit. */
+/** what you chose to limit, with the groups you left out folded below. */
 function limits(list) {
-  return el("section", { class: "card" }, el("h2", {}, icon("target"), "Monthly limits"),
-    el("ul", { class: "limits" }, list.map((group) => {
-      const [words, warns] = standing(group);
-      const bar = el("span", { class: "bar" });
-      if (group.limit) bar.style.width = `${Math.min(100, Math.max(0, (group.spent / group.limit) * 100))}%`;
-      return el("li", { class: tint(group.slug) }, chip(group.slug),
-        el("div", {}, el("div", { class: "what" }, el("span", {}, group.name), el("span", { class: "amount" }, money(group.spent), group.limit ? el("span", { class: "quiet" }, ` of ${dollars(group.limit)}`) : null)),
-          group.limit ? el("span", { class: "track", "aria-hidden": "true" }, bar) : null,
-          el("div", { class: "what" }, el("small", { class: warns ? "alert" : "quiet" }, warns ? icon("alert") : null, words),
-            el("button", { type: "button", class: "plain", onclick: () => setLimit(group), "aria-label": `${group.limit ? "Change" : "Set"} limit for ${group.name}` }, group.limit ? "Change" : "Set limit"))));
-    })));
+  const row = (group) => {
+    const [words, warns] = standing(group);
+    const bar = el("span", { class: "bar" });
+    if (group.limit) bar.style.width = `${Math.min(100, Math.max(0, (group.spent / group.limit) * 100))}%`;
+    const own = categories.flatMap((one) => [one, ...one.subs]).find((one) => one.slug === group.slug);
+    return el("li", { class: tint(group.slug) },
+      el("button", { type: "button", class: "chip-button", title: "Change icon", "aria-label": `Change icon for ${group.name}`, onclick: () => own?.own != null ? setOwn(group.parent ? "category" : "group", own) : setOwn("look", group) }, chip(group.slug)),
+      el("div", {}, el("div", { class: "what" }, el("span", {}, group.name, group.parent ? el("span", { class: "quiet" }, ` in ${group.parent}`) : null), el("span", { class: "amount" }, money(group.spent), group.limit ? el("span", { class: "quiet" }, ` of ${dollars(group.limit)}`) : null)),
+        group.limit ? el("span", { class: "track", "aria-hidden": "true" }, bar) : null,
+        el("div", { class: "what" }, el("small", { class: warns ? "alert" : "quiet" }, warns ? icon("alert") : null, words),
+          el("button", { type: "button", class: "plain", onclick: () => setLimit(list, group), "aria-label": `${group.limit ? "Change" : "Set"} limit for ${group.name}` }, group.limit ? "Change" : "Set limit"))));
+  };
+  const [chosen, others] = [list.filter((group) => group.limit), list.filter((group) => !group.limit)];
+  // a category inside a group that has a limit too is already in the group's figures
+  const counted = chosen.filter((one) => !chosen.some((group) => one.slug.startsWith(`${group.slug}.`)));
+  const sum = (key) => counted.reduce((total, group) => total + group[key], 0);
+  return el("section", { class: "card" }, el("div", { class: "card-head" }, el("h2", {}, icon("target"), "Monthly limits"),
+    el("button", { type: "button", class: "button", onclick: () => setLimit(list) }, icon("plus"), "Add a limit")),
+  chosen.length ? [el("p", { class: "total-line budgeted" }, el("strong", {}, money(sum("spent"))), ` of ${dollars(sum("limit"))} budgeted `, el("span", { class: "quiet" }, "in what you chose to limit")),
+    el("ul", { class: "limits" }, chosen.map(row))] : el("p", { class: "quiet" }, "Nothing limited yet. Pick a whole group, like Food, or a single category, like Coffee."),
+  others.length ? el("details", { class: "splits others", open: !chosen.length }, el("summary", {}, `Without a limit (${others.length})`), el("ul", { class: "limits" }, others.map(row))) : null);
 }
 
-/** asks for a group's limit. */
-function setLimit(group) {
-  const input = document.getElementById("limit-amount");
-  document.getElementById("limit-title").textContent = `${group.name} limit`;
-  document.getElementById("limit-detail").textContent = group.usual === null ? "" : `You usually spend about ${dollars(group.usual)} a month.`;
-  document.getElementById("limit-remove").hidden = !group.limit;
-  input.value = group.limit ? group.limit / 100 : "";
+/** asks for a limit. without a group you also choose what it is for. */
+function setLimit(list, group) {
+  const part = (name) => document.getElementById(`limit-${name}`);
+  const [input, what] = [part("amount"), part("what")];
+  const has = (slug) => list.some((one) => one.slug === slug && one.limit);
+  part("title").textContent = group ? `${group.name} limit` : "New limit";
+  part("choose").hidden = Boolean(group);
+  what.disabled = Boolean(group);
+  what.replaceChildren(...(group ? [] : [el("option", { value: "", disabled: true, selected: true }, "Pick one"), ...categories.filter((one) => one.spending).map((one) => el("optgroup", { label: one.name },
+    has(one.slug) ? null : el("option", { value: one.slug }, `All of ${one.name}`),
+    one.subs.filter((sub) => sub.slug !== one.slug && !has(sub.slug)).map((sub) => el("option", { value: sub.slug }, sub.name))))]));
+  part("remove").hidden = !group?.limit;
+  input.value = group?.limit ? group.limit / 100 : "";
+  let look = () => null;
+  const fit = () => {
+    const slug = group?.slug ?? what.value;
+    const usual = list.find((one) => one.slug === slug)?.usual ?? null;
+    part("detail").textContent = usual === null ? "" : `You usually spend about ${dollars(usual)} a month.`;
+    if (slug) look = lookEditor(part("look"), slug, categories.some((one) => one.slug === slug && one.own !== null));
+    else part("look").replaceChildren();
+  };
+  what.onchange = fit;
+  fit();
   limiter.onclose = () => {
     const amount = { save: Math.round(input.valueAsNumber * 100), remove: null }[limiter.returnValue];
-    if (amount !== undefined) act(() => ask("/api/limit", { group: group.slug, amount }));
+    if (amount === undefined) return;
+    const [slug, chosen] = [group?.slug ?? what.value, amount === null ? null : look()];
+    act(async () => {
+      await ask("/api/limit", { group: slug, amount });
+      await saveLook(slug, chosen);
+    });
   };
   limiter.returnValue = "";
   limiter.showModal();
@@ -1160,8 +1274,10 @@ function flowColumns(data) {
   const refunds = data.groups.reduce((sum, group) => sum - Math.min(group.total, 0), 0);
   const aside = setAside(data);
   const left = data.income - data.spent - aside;
+  // your own groups for money in stand apart, unless one of them lost money and has no width to draw
+  const earned = data.earned.every((part) => part.total > 0) ? data.earned.map(({ name, slug, total }) => ({ name, slug, value: total })) : [{ name: "Income", slug: "income", value: data.income }];
   const sources = [
-    { name: "Income", slug: "income", value: data.income },
+    ...earned,
     { name: "Refunds", slug: "income", value: refunds },
     { name: "Beyond income", slug: "uncategorized", value: -left },
     { name: "From savings", slug: "income", value: -aside },
@@ -1556,7 +1672,7 @@ function pick(item, alwaysOn = false, items = [item]) {
   select.value = item.category && item.category !== "uncategorized" ? item.category : "";
   always.checked = alwaysOn;
   const [fresh, name, group] = ["picker-new", "picker-name", "picker-group"].map((id) => document.getElementById(id));
-  group.replaceChildren(...groupOptions());
+  group.replaceChildren(...groupOptions(), el("optgroup", { label: "Or start a group with this name" }, el("option", { value: "new-spending" }, "New group for spending"), el("option", { value: "new-income" }, "New group for money in")));
   group.value = "other";
   name.value = "";
   select.onchange = () => {
@@ -1571,8 +1687,9 @@ function pick(item, alwaysOn = false, items = [item]) {
     act(async () => {
       let category = select.value;
       if (category === "new") {
-        ({ slug: category } = await ask("/api/category/save", { name: name.value, group: group.value }));
-        categories = await ask("/api/categories");
+        const isGroup = group.value.startsWith("new-");
+        ({ slug: category } = await (isGroup ? ask("/api/group/save", { name: name.value, is_income: group.value === "new-income" }) : ask("/api/category/save", { name: name.value, group: group.value })));
+        await loadCategories();
       }
       await fileAs(items.map(({ id }) => id), category, always.checked, merchants.length === 1 ? merchants[0] : "these merchants");
     });
@@ -1795,7 +1912,7 @@ async function show() {
     else item.removeAttribute("aria-current");
   }
   try {
-    if (!categories.length) categories = await ask("/api/categories");
+    if (!categories.length) await loadCategories();
     signedIn(true);
     const content = await pages[name](query);
     if (mine !== visit) return;

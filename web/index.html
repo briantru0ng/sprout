@@ -64,9 +64,14 @@
   <dialog id="limit" aria-labelledby="limit-title">
     <form method="dialog">
       <h2 id="limit-title"></h2>
-      <p id="limit-detail" class="quiet"></p>
+      <div id="limit-choose" class="fields">
+        <label for="limit-what">What to limit</label>
+        <select id="limit-what" required></select>
+      </div>
       <label for="limit-amount">Most to spend each month, in dollars</label>
       <input id="limit-amount" type="number" inputmode="decimal" min="0.01" max="1000000" step="0.01" required>
+      <p id="limit-detail" class="quiet"></p>
+      <div id="limit-look" class="look-editor"></div>
       <div class="buttons">
         <button class="cancel" type="button">Cancel</button>
         <button id="limit-remove" type="button">Remove limit</button>
@@ -77,13 +82,32 @@
   <dialog id="own" aria-labelledby="own-title">
     <form method="dialog">
       <h2 id="own-title"></h2>
-      <label for="own-name">Name</label>
-      <input id="own-name" type="text" maxlength="40" autocomplete="off" required>
-      <label for="own-group">Group it belongs to</label>
-      <select id="own-group" required></select>
+      <div id="own-kinds" class="fields">
+        <label for="own-kind">What to add</label>
+        <select id="own-kind">
+          <option value="category">A category inside a group</option>
+          <option value="group">A group of its own, like Shopping or Bills</option>
+        </select>
+      </div>
+      <div id="own-names" class="fields">
+        <label for="own-name">Name</label>
+        <input id="own-name" type="text" maxlength="40" autocomplete="off" required>
+      </div>
+      <div id="own-groups" class="fields">
+        <label for="own-group">Group it belongs to</label>
+        <select id="own-group" required></select>
+      </div>
+      <div id="own-counts" class="fields">
+        <label for="own-count">What it counts as</label>
+        <select id="own-count">
+          <option value="spending">Spending</option>
+          <option value="income">Money in</option>
+        </select>
+      </div>
+      <div id="own-look" class="look-editor"></div>
       <div class="buttons">
         <button class="cancel" type="button">Cancel</button>
-        <button value="save" class="main">Save category</button>
+        <button value="save" class="main">Save</button>
       </div>
     </form>
   </dialog>

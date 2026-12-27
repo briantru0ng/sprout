@@ -76,7 +76,7 @@ CREATE TABLE IF NOT EXISTS rules (
     merchant_key TEXT PRIMARY KEY,
     category TEXT NOT NULL
 );
--- the most you want to spend on a group each month, in cents
+-- the most you want to spend on a group or category each month, in cents
 CREATE TABLE IF NOT EXISTS limits (
     category TEXT PRIMARY KEY,
     amount INTEGER NOT NULL
@@ -87,6 +87,19 @@ CREATE TABLE IF NOT EXISTS own_categories (
     -- the group it belongs to
     parent TEXT NOT NULL,
     name TEXT NOT NULL
+);
+-- groups you added, beside the built-in ones. never reused either
+CREATE TABLE IF NOT EXISTS own_groups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    -- 1 when what's filed there is money in, 0 when it's spending
+    is_income INTEGER NOT NULL
+);
+-- the icon you chose for a group or category, and the colour of a group you added
+CREATE TABLE IF NOT EXISTS looks (
+    slug TEXT PRIMARY KEY,
+    icon TEXT,
+    color TEXT
 );
 CREATE TABLE IF NOT EXISTS goals (
     id INTEGER PRIMARY KEY,

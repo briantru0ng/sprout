@@ -1,13 +1,16 @@
 //! read-only questions the pages ask of the ledger.
 
-use crate::categories::{GROUPS, MOVE, NOT_SPENDING, TO_SAVINGS, UNCATEGORIZED, doubtful_move, is_move};
+use crate::categories::{
+    GROUPS, INCOME, MOVE, NOT_SPENDING, TO_SAVINGS, UNCATEGORIZED, doubtful_move, is_move,
+    is_within,
+};
 use crate::date::{Day, format, month_start, parse, to_ymd};
 use crate::sqlite::{Db, Row, Val};
 use std::collections::HashMap;
 use crate::transfers::MAX_GAP;
 use crate::json::{Json, obj};
 use crate::http::Request;
-use crate::own::Names;
+use crate::own::{self, Names};
 use crate::ai::{Search, insights, month_so_far};
 
 /// older oddities stay out of the review list, or the first import would flood it
@@ -58,7 +61,7 @@ fn by_group(db: &Db, from: Day, to: Day) -> Result<Json, String> {
     let rows = db.rows(sql, &[from.into(), to.into()])?;
     let names = Names::load(db)?;
     let mut groups: Vec<(i64, Json)> = Vec::new();
-    let named = GROUPS.iter().map(|g| (g.slug, g.name));
+    let named = names.spending().into_iter();
     for (slug, name) in named.chain([(UNCATEGORIZED, "Uncategorized")]) {
         let inside: Vec<&Row> = rows
             .iter()
@@ -90,6 +93,34 @@ fn by_group(db: &Db, from: Day, to: Day) -> Result<Json, String> {
         .map(|(_, group)| group)
         .collect::<Vec<Json>>()
         .into())
+}
+
+/// money in, split over the groups you added for it. what is in none of them comes first.
+fn earned(db: &Db, from: Day, to: Day) -> Result<Json, String> {
+    let sql = "SELECT category, -SUM(amount) FROM ledger
+        WHERE kind = 'income' AND day >= ? AND day < ? GROUP BY category";
+    let rows = db.rows(sql, &[from.into(), to.into()])?;
+    let names = Names::load(db)?;
+    let heads = || names.heads().iter().filter(|head| head.is_income);
+    let sum = |wanted: &dyn Fn(&str) -> bool| -> i64 {
+        let inside = rows.iter().filter(|row| wanted(&row.text(0)));
+        inside.map(|row| row.int(1)).sum()
+    };
+    let rest = sum(&|slug| !heads().any(|head| is_within(slug, &head.slug)));
+    let parts = heads().map(|head| {
+        let total = sum(&|slug| is_within(slug, &head.slug));
+        (head.name.as_str(), head.slug.as_str(), total)
+    });
+    let all = [("Income", INCOME, rest)].into_iter().chain(parts);
+    let list = all.filter(|(_, _, total)| *total != 0);
+    let list = list.map(|(name, slug, total)| {
+        obj([
+            ("name", name.into()),
+            ("slug", slug.into()),
+            ("total", total.into()),
+        ])
+    });
+    Ok(list.collect::<Vec<Json>>().into())
 }
 
 /// what went into each savings account from outside them, less what came back out. read from the
@@ -209,6 +240,7 @@ pub fn home(db: &Db, request: &Request, today: Day) -> Result<Json, String> {
                 .into(),
         ),
         ("groups", by_group(db, from, to)?),
+        ("earned", earned(db, from, to)?),
         ("set_aside", set_aside(db, from, to)?),
         ("unsorted_in", unsorted_in(db, from, to)?.into()),
         ("review", review(db, today)?),
@@ -419,10 +451,8 @@ pub fn answer(db: &Db, search: &Search, own: &Names) -> Result<Json, String> {
         .iter()
         .map(|row| line(row, own, &places))
         .collect();
-    let names = search.categories.iter().map(|slug| {
-        let group = GROUPS.iter().find(|group| group.slug == slug);
-        Json::from(group.map_or_else(|| own.label(slug), |group| group.name.to_string()))
-    });
+    let names = search.categories.iter();
+    let names = names.map(|slug| Json::from(own.title(slug)));
     let months = months
         .into_iter()
         .map(|(month, total)| obj([("month", month.into()), ("total", total.into())]));
@@ -576,40 +606,64 @@ pub fn accounts(db: &Db) -> Result<Json, String> {
     ]))
 }
 
-/// the groups and subcategories to choose from. `own` is set on the ones you added.
+/// the categories to choose from, under their groups: the built-in ones, then yours. an icon or a
+/// colour is there only when you chose one.
 pub fn categories(db: &Db) -> Result<Json, String> {
-    let names = Names::load(db)?;
+    let (names, looks) = (Names::load(db)?, own::looks(db)?);
+    let look = |slug: &str| looks.get(slug).cloned().unwrap_or_default();
     let entry = |slug: &str, name: &str, own: Json| {
-        obj([("slug", slug.into()), ("name", name.into()), ("own", own)])
-    };
-    // the built-in ones, then yours
-    let group = |slug: &str, name: &str, built_in: Vec<Json>| {
-        let added = names.all().iter().filter(|own| own.group == slug);
-        let added = added.map(|own| entry(&own.slug, &own.name, own.id.into()));
+        let (icon, _) = look(slug);
         obj([
             ("slug", slug.into()),
             ("name", name.into()),
-            ("spending", GROUPS.iter().any(|g| g.slug == slug).into()),
-            (
-                "subs",
-                built_in
-                    .into_iter()
-                    .chain(added)
-                    .collect::<Vec<Json>>()
-                    .into(),
-            ),
+            ("own", own),
+            ("icon", icon.into()),
         ])
     };
-    let spending = GROUPS.iter().map(|g| {
+    let group = |slug: &str, name: &str, own: Json, spending: bool, first: Vec<Json>| {
+        let added = names.all().iter().filter(|own| own.group == slug);
+        let added = added.map(|own| entry(&own.slug, &own.name, own.id.into()));
+        let subs: Vec<Json> = first.into_iter().chain(added).collect();
+        let (icon, color) = look(slug);
+        obj([
+            ("slug", slug.into()),
+            ("name", name.into()),
+            ("own", own),
+            ("icon", icon.into()),
+            ("color", color.into()),
+            ("spending", spending.into()),
+            ("subs", subs.into()),
+        ])
+    };
+    let mut list = Vec::new();
+    for g in GROUPS {
         let subs = g.subs.iter();
         let subs = subs.map(|(sub, name)| entry(&format!("{}.{sub}", g.slug), name, Json::Null));
-        group(g.slug, g.name, subs.collect())
-    });
-    let others = NOT_SPENDING.iter().map(|(slug, name, subs)| {
+        list.push(group(g.slug, g.name, Json::Null, true, subs.collect()));
+    }
+    let group = &group;
+    let heads = |is_income: bool| {
+        let mine = names.heads().iter();
+        let mine = mine.filter(move |head| head.is_income == is_income);
+        mine.map(move |head| {
+            // something can be filed right under the group, so it is its own first category
+            let first = entry(&head.slug, &head.name, Json::Null);
+            group(
+                &head.slug,
+                &head.name,
+                head.id.into(),
+                !is_income,
+                vec![first],
+            )
+        })
+    };
+    list.extend(heads(false));
+    for (slug, name, subs) in NOT_SPENDING {
         let subs = subs.iter().map(|(sub, name)| entry(sub, name, Json::Null));
-        group(slug, name, subs.collect())
-    });
-    Ok(spending.chain(others).collect::<Vec<Json>>().into())
+        list.push(group(slug, name, Json::Null, false, subs.collect()));
+    }
+    list.extend(heads(true));
+    Ok(list.into())
 }
 
 /// quotes a csv field. a leading = + - @ would run as a formula in a spreadsheet,

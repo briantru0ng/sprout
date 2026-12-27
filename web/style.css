@@ -27,6 +27,10 @@
   --bills: light-dark(#d99400, #d28e05);
   --transfers: light-dark(#a63fb0, #c266cc);
   --other: light-dark(#7c8a1c, #93a12e);
+  /* three more for groups you add */
+  --cyan: light-dark(#0f8fb3, #35b0d2);
+  --brown: light-dark(#96603a, #b98562);
+  --slate: light-dark(#65758a, #8c9db2);
   color-scheme: light dark;
   -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
   font: 15px/1.5 Inter, ui-sans-serif, "Avenir Next", "Segoe UI", Roboto, sans-serif;
@@ -79,6 +83,9 @@ main:focus { outline: none; }
 .tint-bills { --tint: var(--bills); }
 .tint-transfers { --tint: var(--transfers); }
 .tint-other { --tint: var(--other); }
+.tint-cyan { --tint: var(--cyan); }
+.tint-brown { --tint: var(--brown); }
+.tint-slate { --tint: var(--slate); }
 .tint-income { --tint: var(--leaf); }
 .chip { display: inline-grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 50%; color: var(--tint, var(--soft)); background: color-mix(in srgb, var(--tint, var(--past)) 15%, var(--card)); }
 
@@ -353,6 +360,24 @@ button.more { display: flex; align-items: center; justify-content: space-between
 .land.across.after::before { inset: 0 -12px 0 auto; }
 @media (max-width: 1079px) { .slot > .handle select { display: none; } }
 
+/* choosing an icon */
+.look-editor { display: grid; gap: 10px; }
+.look-editor:empty { display: none; }
+.look-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.look-head input { width: 110px; }
+.pictures { display: grid; grid-template-columns: repeat(auto-fill, minmax(38px, 1fr)); gap: 4px; max-height: 168px; padding: 6px; overflow-y: auto; border: 1px solid var(--rule); border-radius: 10px; }
+.pictures button { display: grid; place-items: center; min-height: 38px; padding: 0; border-color: transparent; background: none; color: var(--soft); }
+.pictures button:hover { background: var(--wash); }
+.pictures [aria-pressed="true"] { border-color: var(--green); background: var(--tinted); color: var(--green); }
+.colors .swatch { background: var(--tint); }
+.emoji { font-size: 0.9375rem; font-weight: 650; line-height: 1; white-space: nowrap; }
+.chip-button { flex: none; min-height: 0; padding: 0; border: 0; border-radius: 50%; background: none; line-height: 0; }
+.chip-button:hover { background: none; box-shadow: 0 0 0 3px var(--tinted); }
+.budgeted { margin-top: 12px; }
+.others { margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--rule); font-size: inherit; }
+.others .limits { margin-bottom: -10px; }
+.sheet .inside th > div { padding-left: 28px; }
+
 .sheet + .quiet, .chart + .quiet, .card > h2 + .quiet { margin-top: 8px; }
 .grow { flex: 1 1 200px; max-width: 60ch; }
 .bank-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
@@ -377,7 +402,7 @@ dialog { border: 1px solid var(--rule); border-radius: 16px; background: var(--c
 dialog::backdrop { background: rgb(8 24 15 / 45%); }
 /* the column can shrink, or a long choice in a list would push past the edge */
 dialog form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
-.fields { display: grid; gap: 12px; }
+.fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 fieldset legend { padding: 0; }
 /* a long list of accounts scrolls, so the buttons stay in reach */

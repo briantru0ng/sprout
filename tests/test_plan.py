@@ -39,9 +39,22 @@ def test_limit_is_kept_changed_and_removed(app: App) -> None:
     assert group(app, "food")["limit"] is None
 
 
+def test_one_category_can_have_a_limit(app: App) -> None:
+    """it counts only that category, sits under its group, and passing it is worth knowing."""
+    app.plaid.add("visabank", added=[tx("t", "visa", 50, 0, "Grocer", FOOD), tx("c", "visa", 9, 0, "Cafe", "FOOD_AND_DRINK_COFFEE")])
+    app.connect("visabank", ["3333"])
+    app.post("/api/limit", {"group": "food.coffee", "amount": 500})
+    slugs = [entry["slug"] for entry in app.get("/api/plan")["groups"]]
+    assert slugs[slugs.index("food") + 1] == "food.coffee"
+    coffee = group(app, "food.coffee")
+    assert (coffee["name"], coffee["parent"], coffee["spent"], coffee["limit"]) == ("Coffee", "Food", 900, 500)
+    assert (group(app, "food")["parent"], group(app, "food")["spent"], group(app, "food")["limit"]) == (None, 5900, None)
+    assert "Coffee: $4.00 over your $5.00 limit." in app.get("/api/home")["insights"]["facts"]
+
+
 def test_bad_limits_are_refused(app: App) -> None:
     """only real groups and sensible amounts are stored."""
-    for body in [{"group": "nope", "amount": 1}, {"group": "food.out", "amount": 1}, {"amount": 1},
+    for body in [{"group": "nope", "amount": 1}, {"group": "food.nope", "amount": 1}, {"group": "income", "amount": 1}, {"group": "move.card", "amount": 1}, {"group": "uncategorized", "amount": 1}, {"amount": 1},
                  {"group": "food", "amount": 0}, {"group": "food", "amount": -5}, {"group": "food", "amount": 10**9},
                  {"group": "food", "amount": "12"}, {"group": "food", "amount": 1.5}]:
         app.post("/api/limit", body, expect=400)

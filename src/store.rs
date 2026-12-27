@@ -1,7 +1,7 @@
 //! the database: its tables, and everything written during a sync.
 
 use crate::categories::{INCOME, LOANS, MOVE, UNCATEGORIZED, from_plaid, is_income_sql, is_move_sql};
-use crate::transfers::{Half, find};
+use crate::transfers::{Half, Payment, find, loan_payments};
 use std::collections::HashSet;
 use crate::date::{Day, parse};
 use crate::sqlite::{Db, Val};
@@ -68,6 +68,10 @@ CREATE TABLE IF NOT EXISTS transfers (
     PRIMARY KEY (out_id, in_id)
 );
 CREATE INDEX IF NOT EXISTS transfers_in ON transfers(in_id);
+-- money that left a cash account and arrived on a connected loan. worked out again every time
+CREATE TABLE IF NOT EXISTS loan_payments (
+    id TEXT PRIMARY KEY REFERENCES transactions(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS rules (
     merchant_key TEXT PRIMARY KEY,
     category TEXT NOT NULL
@@ -182,7 +186,10 @@ fn ledger_view() -> String {
             AND (t.amount > 0 OR a.type = 'credit') THEN g.category END"
     );
     // many banks call a loan payment a transfer. once you say what it is, it counts as spending
-    let loan = format!("CASE WHEN l.account_id IS NOT NULL THEN '{LOANS}' END");
+    let loan = format!(
+        "CASE WHEN l.account_id IS NOT NULL OR (p.id IS NOT NULL AND {}) THEN '{LOANS}' END",
+        is_move_sql("t.auto_category")
+    );
     let (is_move, is_income) = (is_move_sql("filed_as"), is_income_sql("filed_as"));
     let is_income_rule = is_income_sql("r.category");
     format!(
@@ -207,7 +214,7 @@ fn ledger_view() -> String {
                 COALESCE(t.user_category, r.category, {loan}, {guess}, t.auto_category) AS filed_as,
                 t.user_category IS NULL AND r.category IS NULL AND {loan} IS NULL
                     AND {guess} IS NOT NULL AS guessed,
-                l.account_id AS loan,
+                COALESCE(l.account_id, p.id) AS loan,
                 t.user_category IS NOT NULL OR r.category IS NOT NULL AS decided,
                 a.name AS account, a.mask, a.type AS account_type,
                 EXISTS (SELECT 1 FROM transfers x WHERE x.status = 'matched'
@@ -219,6 +226,7 @@ fn ledger_view() -> String {
                 AND NOT ({is_income_rule} AND t.amount > 0)
             LEFT JOIN guesses g ON g.merchant_key = t.merchant_key
             LEFT JOIN loans l ON l.pays_from = t.account_id AND l.payee = t.merchant_key
+            LEFT JOIN loan_payments p ON p.id = t.id
         );"
     )
 }
@@ -444,6 +452,55 @@ fn save_transaction(db: &Db, transaction: &Json) -> Result<(), String> {
     Ok(())
 }
 
+/// finds what paid each connected loan. many banks call that a transfer, and then it could pair
+/// with the same amount arriving from someone else, hiding both the payment and the income.
+fn find_loan_payments(db: &Db) -> Result<(), String> {
+    db.run("DELETE FROM loan_payments", &[])?;
+    let arrived =
+        "SELECT t.posted, -t.amount FROM transactions t JOIN accounts a ON a.id = t.account_id
+        WHERE a.type = 'loan' AND t.amount < 0 AND t.currency = 'USD' AND NOT t.pending";
+    let arrived: Vec<(Day, i64)> = db
+        .rows(arrived, &[])?
+        .iter()
+        .map(|row| (row.int(0), row.int(1)))
+        .collect();
+    if arrived.is_empty() {
+        return Ok(());
+    }
+    let is_move = is_move_sql("filed_as");
+    // your own word that it was a transfer stands, and so does a match with a card
+    let left = format!(
+        "SELECT id, posted, amount, NOT {is_move} FROM ledger l
+        WHERE amount IN (SELECT -t.amount FROM transactions t JOIN accounts a ON a.id = t.account_id
+                WHERE a.type = 'loan' AND t.amount < 0)
+            AND account_type = 'depository' AND currency = 'USD' AND NOT pending
+            AND ({is_move} AND NOT decided OR NOT {is_move}
+                AND (decided OR plaid_category LIKE 'LOAN_PAYMENTS_%'))
+            AND NOT EXISTS (SELECT 1 FROM transfers x JOIN transactions t ON t.id = x.in_id
+                JOIN accounts a ON a.id = t.account_id
+                WHERE x.out_id = l.id AND x.status = 'matched' AND a.type = 'credit')"
+    );
+    let left: Vec<Payment> = db
+        .rows(&left, &[])?
+        .iter()
+        .map(|row| Payment {
+            id: row.text(0),
+            day: row.int(1),
+            amount: row.int(2),
+            spent: row.int(3) == 1,
+        })
+        .collect();
+    for id in loan_payments(&arrived, &left) {
+        db.run("INSERT INTO loan_payments VALUES (?)", &[id.into()])?;
+    }
+    // the loan's side can arrive after a wrong match was made
+    db.run(
+        "DELETE FROM transfers WHERE status = 'matched' AND out_id IN (SELECT id FROM loan_payments)",
+        &[],
+    )
+    .map(|_| ())
+}
+
 /// looks for transfers among everything not already matched. suggestions are rebuilt each
 /// time, while confirmed and rejected pairs are kept. one undone by filing is kept only while
 /// a half is still filed as something else, so changing your mind brings the match back.
@@ -455,6 +512,7 @@ pub fn match_transfers(db: &Db) -> Result<(), String> {
         is_move_sql("filed_as")
     );
     db.run(&still_filed, &[])?;
+    find_loan_payments(db)?;
     let (hinted, kept) = (is_move_sql("category"), is_move_sql("user_category"));
     let halves: Vec<Half> = db
         .rows(

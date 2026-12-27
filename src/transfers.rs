@@ -89,6 +89,32 @@ pub fn find(halves: &[Half], rejected: &HashSet<(String, String)>) -> Vec<Pair> 
     pairs
 }
 
+/// money that left a cash account and may have paid a loan.
+#[derive(Clone, Debug)]
+pub struct Payment {
+    pub id: String,
+    pub day: Day,
+    /// cents, positive
+    pub amount: i64,
+    /// true when it is already filed as spending, not as a transfer
+    pub spent: bool,
+}
+
+/// finds what paid each amount that arrived on a loan. one already filed as spending wins. a
+/// transfer is only taken when no other fits, or money put into savings could pass for a payment.
+pub fn loan_payments(arrived: &[(Day, i64)], left: &[Payment]) -> HashSet<String> {
+    let mut found = HashSet::new();
+    for (day, amount) in arrived {
+        let fits = |p: &&Payment| p.amount == *amount && (p.day - day).abs() <= MAX_GAP;
+        let (spent, moved): (Vec<_>, Vec<_>) = left.iter().filter(fits).partition(|p| p.spent);
+        let choice = if spent.is_empty() { moved } else { spent };
+        if let [only] = choice[..] {
+            found.insert(only.id.clone());
+        }
+    }
+    found
+}
+
 /// true when either half could just as well belong to a different pair of accounts.
 /// two equal payments between the same two accounts are fine: any pairing is right.
 fn is_ambiguous(chosen: &Edge, edges: &[Edge]) -> bool {
@@ -102,7 +128,7 @@ fn is_ambiguous(chosen: &Edge, edges: &[Edge]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Half, Pair, find};
+    use super::{Half, Pair, Payment, find, loan_payments};
     use std::collections::HashSet;
 
     /// builds one half. amounts are cents, positive means money out.
@@ -123,6 +149,26 @@ mod tests {
             .into_iter()
             .map(|p: Pair| (p.out_id, p.in_id, p.certain))
             .collect()
+    }
+
+    #[test]
+    fn a_loan_takes_the_only_payment_that_fits() {
+        let left = |id: &str, day, spent| Payment {
+            id: id.into(),
+            day,
+            amount: 500,
+            spent,
+        };
+        let paid = |list: &[Payment]| {
+            let mut ids: Vec<String> = loan_payments(&[(10, 500)], list).into_iter().collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(paid(&[left("a", 8, false)]), ["a"]);
+        assert!(paid(&[left("a", 4, false)]).is_empty());
+        // either could be the one, so neither is taken
+        assert!(paid(&[left("a", 8, false), left("b", 9, false)]).is_empty());
+        assert_eq!(paid(&[left("a", 10, false), left("b", 9, true)]), ["b"]);
     }
 
     /// shorthand for an expected pair.

@@ -25,6 +25,10 @@ decides what counts as spending, so paying a card from checking isn't counted tw
   money that arrived can be marked as income in one press, except a payment on a card
 - `move` has more exact names, `MOVES`, like `move.savings`. all of them count as moved. test with
   `is_move` or `is_move_sql`, never against `move` alone
+- what arrives on a connected loan claims the payment that left a cash account: same amount, at most 5 days
+  apart, and nothing else fits as well. it is kept in `loan_payments`, never pairs with anything, and counts
+  under `bills.loans` if the bank called it a transfer. this undoes an earlier match, unless it was with a card
+- money by zelle with no other half is always asked about, even if the bank calls it an account transfer
 - a line of activity filed as a move has `from` and `to`, each an account's name, digits and bank. the
   side nobody matched is null, and the page says "another account" instead of guessing
 - a matched pair is one line of activity: the amount, and from which account to which. a half steps aside only

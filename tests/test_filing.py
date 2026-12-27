@@ -1,6 +1,6 @@
 """checks that filing something leaves nothing behind: matches, older choices and labels."""
 from test_app import App, app, both
-from fake_plaid import tx
+from fake_plaid import account, tx
 from typing import Any
 
 OUT, IN = "TRANSFER_OUT_ACCOUNT_TRANSFER", "TRANSFER_IN_ACCOUNT_TRANSFER"
@@ -182,3 +182,24 @@ def test_one_line_keeps_the_name_you_gave_either_half(app: App) -> None:
     assert shown() == [("i", "move.savings")]
     file(app, "food.coffee", "i")
     assert {"o", "i"} <= {line["id"] for line in app.get("/api/activity")["lines"]}
+
+
+def test_a_loan_payment_never_pairs_with_someone_elses_money(app: App) -> None:
+    """a car payment the bank calls a transfer is spending, and the same amount by zelle gets its own question."""
+    app.plaid.accounts["autobank"] = [account("car", "Auto Loan", "4444", "loan", "auto", 9000)]
+    app.plaid.add("checkingbank", added=[
+        tx("pays", "sav", 312.40, 8, "Transfer", OUT), tx("friend", "chk", -312.40, 9, "Zelle from Pat", IN)])
+    both(app)
+    # without the loan's side it looks like one transfer
+    assert pairs(app) == [("pays", "friend", "matched")]
+    app.plaid.add("autobank", added=[tx("paid", "car", -312.40, 8, "Payment received", "LOAN_PAYMENTS_CAR_PAYMENT")])
+    app.connect("autobank", ["4444"])
+    assert pairs(app) == []
+    assert rows(app) == {"pays": ("spend", "bills.loans"), "friend": ("move", "move"), "paid": ("move", "transport.car")}
+    home = app.get("/api/home")
+    assert (home["spent"], [item["id"] for item in home["review"]]) == (31240, ["friend"])
+    file(app, "income", "friend")
+    assert app.get("/api/home")["income"] == 31240
+    # your own word still wins
+    file(app, "move", "pays")
+    assert rows(app)["pays"] == ("move", "move")

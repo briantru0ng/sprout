@@ -314,7 +314,9 @@ fn review(db: &Db, today: Day) -> Result<Json, String> {
         let is_move = row.text(6) == "move";
         // give the other half a few days to show up before asking
         let waiting = today - row.int(5) <= MAX_GAP;
-        let bank_says = doubtful_move(&row.text(7));
+        // some banks call zelle a plain account transfer, but it usually comes from a person
+        let is_zelle = row.text(1).to_lowercase().contains("zelle");
+        let bank_says = doubtful_move(&row.text(7)).or(is_zelle.then_some("a transfer"));
         if is_move && (waiting || bank_says.is_none()) {
             continue;
         }

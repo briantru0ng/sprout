@@ -15,6 +15,8 @@ splits savings between goals. one account can hold many goals, and a goal can us
   there are 28 days of balances
 - with a date it shows what is needed each month, and warns when a known pace is below that
 
+- accounts of the savings type come first and are ticked for a new goal, see `savings-money-set-aside.md`
+
 ## Constraints & decisions
 - one goal per account can have what's left. an index in the database enforces it, or a dollar
   would count twice

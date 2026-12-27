@@ -3,7 +3,7 @@
 //! checked, so the worst it can do is file something in the wrong group.
 
 use crate::ollama::{Ollama, list_of, object_of, one_of, plain};
-use crate::categories::{GROUPS, INCOME, MOVE, OTHER, UNCATEGORIZED};
+use crate::categories::{GROUPS, INCOME, MOVE, OTHER, TRANSFERS, UNCATEGORIZED, is_income, is_move};
 use crate::date::{Day, format, local_now, month_start, parse, unix_now};
 use crate::facts::{Fact, Span, find, to_json};
 use std::time::{Duration, Instant};
@@ -33,14 +33,22 @@ struct Merchant {
 }
 
 /// every spending category slug, yours included. "everything else" stays out, or the model
-/// would put whatever it doesn't know there instead of saying it is unsure.
+/// would put whatever it doesn't know there instead of saying it is unsure. transfers stay out
+/// too, because only you know who the money went to.
 fn slugs(names: &Names) -> impl Iterator<Item = String> {
-    let built_in = GROUPS.iter().filter(|g| g.slug != OTHER).flat_map(|g| {
+    let offered = GROUPS
+        .iter()
+        .filter(|g| ![OTHER, TRANSFERS].contains(&g.slug));
+    let built_in = offered.flat_map(|g| {
         g.subs
             .iter()
             .map(move |(sub, _)| format!("{}.{sub}", g.slug))
     });
-    built_in.chain(names.all().iter().map(|own| own.slug.clone()))
+    let added = names
+        .all()
+        .iter()
+        .filter(|own| own.group != TRANSFERS && !is_move(&own.slug) && !is_income(&own.slug));
+    built_in.chain(added.map(|own| own.slug.clone()))
 }
 
 /// the categories explained for the model, one per line.
@@ -84,8 +92,8 @@ fn unsorted(db: &Db, model: &str) -> Result<Vec<Merchant>, String> {
 /// how you filed other merchants, so the model learns your habits.
 fn examples(db: &Db) -> Result<String, String> {
     let sql = "SELECT MAX(merchant), category FROM ledger
-        WHERE decided AND kind = 'spend' GROUP BY merchant_key ORDER BY MAX(day) DESC LIMIT ?";
-    let rows = db.rows(sql, &[EXAMPLES.into()])?;
+        WHERE decided AND kind = 'spend' AND category NOT LIKE ? || '.%' GROUP BY merchant_key ORDER BY MAX(day) DESC LIMIT ?";
+    let rows = db.rows(sql, &[TRANSFERS.into(), EXAMPLES.into()])?;
     Ok(rows
         .iter()
         .map(|row| format!("{} = {}\n", Json::from(row.text(0)), row.text(1)))
@@ -134,7 +142,7 @@ fn sort(
         let place = item.get("id").int().and_then(|id| usize::try_from(id).ok());
         let slug = item.get("category").str().unwrap_or_default();
         // only real spending categories, so a guess can never hide or invent money
-        let allowed = slug.contains('.') && names.is_known(slug);
+        let allowed = slugs(names).any(|known| known == slug);
         if let (Some(slot), true) = (place.and_then(|id| sorted.get_mut(id)), allowed) {
             *slot = slug.to_string();
         }
@@ -340,7 +348,9 @@ fn to_search(answer: &Json, today: Day, names: &Names) -> Option<Search> {
         .filter_map(Json::str)
     {
         let is_group = GROUPS.iter().any(|group| group.slug == slug);
-        if !is_group && !(slug.contains('.') && names.is_known(slug)) {
+        if !is_group
+            && (is_move(slug) || is_income(slug) || !slug.contains('.') || !names.is_known(slug))
+        {
             // dropping it quietly would answer a wider question than the one asked
             return None;
         }
@@ -477,6 +487,7 @@ mod tests {
             ("\"spending\"", "\"unclear\""),
             ("\"food\"", "\"yachts\""),
             ("\"food\"", "\"move\""),
+            ("\"food\"", "\"move.savings\""),
             ("2026-10-01", "last month"),
             ("2026-10-01", "2027-10-01"),
         ] {

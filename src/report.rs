@@ -1,8 +1,9 @@
 //! read-only questions the pages ask of the ledger.
 
-use crate::categories::{GROUPS, UNCATEGORIZED, doubtful_move};
+use crate::categories::{GROUPS, NOT_SPENDING, TO_SAVINGS, UNCATEGORIZED, doubtful_move, is_move};
 use crate::date::{Day, format, month_start, parse, to_ymd};
 use crate::sqlite::{Db, Row, Val};
+use std::collections::HashMap;
 use crate::transfers::MAX_GAP;
 use crate::json::{Json, obj};
 use crate::http::Request;
@@ -91,6 +92,47 @@ fn by_group(db: &Db, from: Day, to: Day) -> Result<Json, String> {
         .into())
 }
 
+/// what went into each savings account from outside them, less what came back out. read from the
+/// savings side only, so a transfer with both halves here counts once. income that lands there,
+/// like part of a paycheck, is set aside as well as earned.
+fn set_aside(db: &Db, from: Day, to: Day) -> Result<Json, String> {
+    // moving money between two savings accounts sets nothing more aside
+    let sql = "SELECT account_id, account, mask, -SUM(amount) FROM ledger l
+        WHERE kind IN ('move', 'income') AND day >= ? AND day < ? AND account_id IN (SELECT id FROM savers)
+            AND NOT EXISTS (SELECT 1 FROM transfers x
+                JOIN transactions t ON t.id = CASE WHEN x.out_id = l.id THEN x.in_id ELSE x.out_id END
+                WHERE x.status = 'matched' AND (x.out_id = l.id OR x.in_id = l.id)
+                    AND t.account_id IN (SELECT id FROM savers))
+        GROUP BY account_id HAVING SUM(amount) <> 0 ORDER BY 4 DESC, account_id";
+    let list = db.rows(sql, &[from.into(), to.into()])?.into_iter();
+    let list = list.map(|row| {
+        obj([
+            ("name", row.text(1).into()),
+            ("mask", row.text(2).into()),
+            ("total", row.int(3).into()),
+        ])
+    });
+    let mut list: Vec<Json> = list.collect();
+    // what you filed as savings, at a bank that isn't connected. left out when a savings account
+    // here has the other half and it only hasn't been matched yet, or it would count twice. the
+    // case makes sqlite look at the category first, or it hunts for a half for every purchase
+    let sql = "SELECT SUM(amount) FROM ledger l WHERE kind = 'move' AND day >= ?2
+        AND day < ?3 AND NOT matched AND account_type IN ('depository', 'credit')
+        AND account_id NOT IN (SELECT id FROM savers)
+        AND CASE WHEN category = ?1 THEN NOT EXISTS (SELECT 1 FROM ledger s WHERE s.day BETWEEN l.day - ?4 AND l.day + ?4
+            AND s.amount = -l.amount AND NOT s.matched AND s.account_id IN (SELECT id FROM savers)) ELSE 0 END";
+    let values = [TO_SAVINGS.into(), from.into(), to.into(), MAX_GAP.into()];
+    let elsewhere = number(db, sql, &values)?;
+    if elsewhere != 0 {
+        list.push(obj([
+            ("name", "Other savings".into()),
+            ("mask", "".into()),
+            ("total", elsewhere.into()),
+        ]));
+    }
+    Ok(list.into())
+}
+
 /// everything on the home page.
 pub fn home(db: &Db, request: &Request, today: Day) -> Result<Json, String> {
     let from = chosen_month(request, today);
@@ -158,6 +200,7 @@ pub fn home(db: &Db, request: &Request, today: Day) -> Result<Json, String> {
                 .into(),
         ),
         ("groups", by_group(db, from, to)?),
+        ("set_aside", set_aside(db, from, to)?),
         ("review", review(db, today)?),
         ("insights", insights(db, month_so_far(from, today))?),
         ("guesses", guesses(db, today)?),
@@ -207,11 +250,43 @@ pub fn banks(db: &Db) -> Result<Json, String> {
     Ok(banks.collect::<Vec<Json>>().into())
 }
 
+/// every account's name, last digits and bank, read once per request.
+struct Places(HashMap<String, [String; 3]>);
+
+impl Places {
+    fn load(db: &Db) -> Result<Places, String> {
+        let sql =
+            "SELECT a.id, a.name, a.mask, i.name FROM accounts a JOIN items i ON i.id = a.item_id";
+        let rows = db.rows(sql, &[])?;
+        let list = rows
+            .iter()
+            .map(|row| (row.text(0), [row.text(1), row.text(2), row.text(3)]));
+        Ok(Places(list.collect()))
+    }
+
+    /// one end of a transfer, or null when it isn't known.
+    fn get(&self, id: &str) -> Json {
+        self.0.get(id).map_or(Json::Null, |[name, mask, bank]| {
+            obj([
+                ("name", name.as_str().into()),
+                ("mask", mask.as_str().into()),
+                ("bank", bank.as_str().into()),
+            ])
+        })
+    }
+
+    /// the account's name alone.
+    fn name(&self, id: &str) -> &str {
+        self.0.get(id).map_or("", |[name, ..]| name)
+    }
+}
+
 /// things only a person can decide.
 fn review(db: &Db, today: Day) -> Result<Json, String> {
     let mut list = Vec::new();
-    let suggested = "SELECT o.id, i.id, o.account, i.account, o.amount, o.day, o.merchant,
-            o.mask, i.mask, i.day
+    let places = Places::load(db)?;
+    let suggested =
+        "SELECT o.id, i.id, o.account_id, i.account_id, o.amount, o.day, o.merchant, i.day
         FROM transfers x JOIN ledger o ON o.id = x.out_id JOIN ledger i ON i.id = x.in_id
         WHERE x.status = 'suggested' AND o.posted >= ? ORDER BY o.day DESC";
     for row in db.rows(suggested, &[(today - REVIEW_DAYS).into()])? {
@@ -219,19 +294,17 @@ fn review(db: &Db, today: Day) -> Result<Json, String> {
             ("type", "transfer".into()),
             ("out_id", row.text(0).into()),
             ("in_id", row.text(1).into()),
-            ("from", row.text(2).into()),
-            ("to", row.text(3).into()),
+            ("from", places.get(&row.text(2))),
+            ("to", places.get(&row.text(3))),
             ("amount", row.int(4).into()),
             ("date", format(row.int(5)).into()),
             ("merchant", row.text(6).into()),
-            ("from_mask", row.text(7).into()),
-            ("to_mask", row.text(8).into()),
-            ("arrived", format(row.int(9)).into()),
+            ("arrived", format(row.int(7)).into()),
         ]));
     }
     let undecided = "SELECT id, merchant, account, amount, day, posted, category, plaid_category,
             mask, kind, (SELECT i.name FROM items i JOIN accounts a ON a.item_id = i.id
-                WHERE a.id = l.account_id)
+                WHERE a.id = l.account_id), account_id IN (SELECT id FROM savers)
         FROM ledger l WHERE NOT decided AND NOT matched AND NOT pending AND posted >= ?
             AND account_type IN ('depository', 'credit') AND category IN ('move', 'uncategorized')
             AND NOT EXISTS (SELECT 1 FROM transfers x WHERE x.status = 'suggested'
@@ -264,6 +337,7 @@ fn review(db: &Db, today: Day) -> Result<Json, String> {
             ("mask", row.text(8).into()),
             ("kind", row.text(9).into()),
             ("bank", row.text(10).into()),
+            ("saves", (row.int(11) == 1).into()),
         ]));
     }
     Ok(list.into())
@@ -327,10 +401,11 @@ pub fn answer(db: &Db, search: &Search, own: &Names) -> Result<Json, String> {
         }
     }
     let sql = format!("{LINE} {filter} ORDER BY ABS(amount) DESC, day DESC LIMIT 10");
+    let places = Places::load(db)?;
     let lines: Vec<Json> = db
         .rows(&sql, &values)?
         .iter()
-        .map(|row| line(row, own))
+        .map(|row| line(row, own, &places))
         .collect();
     let names = search.categories.iter().map(|slug| {
         let group = GROUPS.iter().find(|group| group.slug == slug);
@@ -362,8 +437,16 @@ fn contains(text: &str) -> String {
 }
 
 /// one line of activity as json.
-fn line(row: &Row, names: &Names) -> Json {
+fn line(row: &Row, names: &Names, places: &Places) -> Json {
     let category = row.text(6);
+    // where moved money came from and went. a side nobody matched stays null
+    let (mut from, mut to) = (Json::Null, Json::Null);
+    if is_move(&category) {
+        (from, to) = (places.get(&row.text(12)), places.get(&row.text(8)));
+        if row.int(4) < 0 {
+            (from, to) = (to, from);
+        }
+    }
     obj([
         ("id", row.text(0).into()),
         ("date", format(row.int(1)).into()),
@@ -374,18 +457,20 @@ fn line(row: &Row, names: &Names) -> Json {
         ("label", names.label(&category).into()),
         ("category", category.into()),
         ("kind", row.text(7).into()),
-        ("other_account", row.opt_text(8).into()),
+        ("from", from),
+        ("to", to),
         ("currency", row.text(9).into()),
         ("guessed", (row.int(10) == 1).into()),
+        ("saves", (row.int(11) == 1).into()),
     ])
 }
 
-/// the columns `line` reads. the last two name the far side of a matched transfer.
+/// the columns `line` reads. `far` is the account on the other side of a match.
 const LINE: &str = "SELECT id, day, merchant, account, amount, pending, category, kind,
-    (SELECT f.name FROM transfers x
+    (SELECT t.account_id FROM transfers x
         JOIN transactions t ON t.id = CASE WHEN x.out_id = l.id THEN x.in_id ELSE x.out_id END
-        JOIN accounts f ON f.id = t.account_id
-        WHERE x.status = 'matched' AND (x.out_id = l.id OR x.in_id = l.id)) AS far, currency, guessed
+        WHERE x.status = 'matched' AND (x.out_id = l.id OR x.in_id = l.id)) AS far, currency, guessed,
+    account_id IN (SELECT id FROM savers) AS saves, account_id
     FROM ledger l";
 
 /// activity for a month, filtered by text, account or group.
@@ -401,7 +486,8 @@ pub fn activity(db: &Db, request: &Request, today: Day) -> Result<Json, String> 
     let filter = "WHERE (?1 IS NOT NULL OR (day >= ?2 AND day < ?3))
         AND (?1 IS NULL OR merchant LIKE ?1 ESCAPE '\\')
         AND (?4 IS NULL OR account_id = ?4)
-        AND (?5 IS NULL OR (kind = 'spend' AND (category = ?5 OR category LIKE ?5 || '.%')))";
+        AND (?5 IS NULL OR (?5 IN ('income', 'move') AND kind = ?5)
+            OR (kind = 'spend' AND (category = ?5 OR category LIKE ?5 || '.%')))";
     let mut values: Vec<Val> = vec![
         text.into(),
         from.into(),
@@ -409,9 +495,12 @@ pub fn activity(db: &Db, request: &Request, today: Day) -> Result<Json, String> 
         request.param("account").into(),
         request.param("group").into(),
     ];
-    let spent =
-        format!("SELECT SUM(CASE WHEN kind = 'spend' THEN amount END) FROM ledger {filter}");
-    let spent = number(db, &spent, &values)?;
+    let sums = format!(
+        "SELECT SUM(CASE WHEN kind = 'spend' THEN amount END),
+            -SUM(CASE WHEN kind = 'income' THEN amount END) FROM ledger {filter}"
+    );
+    let sums = db.rows(&sums, &values)?;
+    let (spent, income) = sums.first().map_or((0, 0), |row| (row.int(0), row.int(1)));
     let sql = format!("{LINE} {filter} ORDER BY day DESC, id LIMIT ?6 OFFSET ?7");
     // one extra row tells us whether there is another page
     values.extend([(PAGE + 1).into(), offset.into()]);
@@ -419,10 +508,12 @@ pub fn activity(db: &Db, request: &Request, today: Day) -> Result<Json, String> 
     let more = rows.len() as i64 > PAGE;
     rows.truncate(PAGE as usize);
     let names = Names::load(db)?;
-    let lines = rows.iter().map(|row| line(row, &names));
+    let places = Places::load(db)?;
+    let lines = rows.iter().map(|row| line(row, &names, &places));
     Ok(obj([
         ("month", month_name(from).into()),
         ("spent", spent.into()),
+        ("income", income.into()),
         ("more", more.into()),
         ("lines", lines.collect::<Vec<Json>>().into()),
     ]))
@@ -430,7 +521,7 @@ pub fn activity(db: &Db, request: &Request, today: Day) -> Result<Json, String> 
 
 /// accounts under their banks.
 pub fn accounts(db: &Db) -> Result<Json, String> {
-    let sql = "SELECT id, item_id, name, mask, type, subtype, balance, currency
+    let sql = "SELECT id, item_id, name, mask, type, subtype, balance, currency, own_subtype
         FROM accounts WHERE id NOT IN (SELECT account_id FROM loans) ORDER BY type, name";
     let accounts = db.rows(sql, &[])?.into_iter().map(|row| {
         obj([
@@ -442,6 +533,7 @@ pub fn accounts(db: &Db) -> Result<Json, String> {
             ("subtype", row.text(5).into()),
             ("balance", row.opt_int(6).into()),
             ("currency", row.text(7).into()),
+            ("own_subtype", row.opt_text(8).into()),
         ])
     });
     Ok(obj([
@@ -453,30 +545,37 @@ pub fn accounts(db: &Db) -> Result<Json, String> {
 /// the groups and subcategories to choose from. `own` is set on the ones you added.
 pub fn categories(db: &Db) -> Result<Json, String> {
     let names = Names::load(db)?;
-    let groups = GROUPS.iter().map(|group| {
-        let subs = group.subs.iter().map(|(sub, name)| {
-            let slug = format!("{}.{sub}", group.slug);
-            obj([
-                ("slug", slug.into()),
-                ("name", (*name).into()),
-                ("own", Json::Null),
-            ])
-        });
-        let added = names.all().iter().filter(|own| own.group == group.slug);
-        let added = added.map(|own| {
-            obj([
-                ("slug", own.slug.as_str().into()),
-                ("name", own.name.as_str().into()),
-                ("own", own.id.into()),
-            ])
-        });
+    let entry = |slug: &str, name: &str, own: Json| {
+        obj([("slug", slug.into()), ("name", name.into()), ("own", own)])
+    };
+    // the built-in ones, then yours
+    let group = |slug: &str, name: &str, built_in: Vec<Json>| {
+        let added = names.all().iter().filter(|own| own.group == slug);
+        let added = added.map(|own| entry(&own.slug, &own.name, own.id.into()));
         obj([
-            ("slug", group.slug.into()),
-            ("name", group.name.into()),
-            ("subs", subs.chain(added).collect::<Vec<Json>>().into()),
+            ("slug", slug.into()),
+            ("name", name.into()),
+            ("spending", GROUPS.iter().any(|g| g.slug == slug).into()),
+            (
+                "subs",
+                built_in
+                    .into_iter()
+                    .chain(added)
+                    .collect::<Vec<Json>>()
+                    .into(),
+            ),
         ])
+    };
+    let spending = GROUPS.iter().map(|g| {
+        let subs = g.subs.iter();
+        let subs = subs.map(|(sub, name)| entry(&format!("{}.{sub}", g.slug), name, Json::Null));
+        group(g.slug, g.name, subs.collect())
     });
-    Ok(groups.collect::<Vec<Json>>().into())
+    let others = NOT_SPENDING.iter().map(|(slug, name, subs)| {
+        let subs = subs.iter().map(|(sub, name)| entry(sub, name, Json::Null));
+        group(slug, name, subs.collect())
+    });
+    Ok(spending.chain(others).collect::<Vec<Json>>().into())
 }
 
 /// quotes a csv field. a leading = + - @ would run as a formula in a spreadsheet,
@@ -494,7 +593,7 @@ fn csv_field(text: &str) -> String {
 pub fn csv(db: &Db) -> Result<String, String> {
     let mut out =
         String::from("date,merchant,account,amount,currency,category,counts_as,moved_with\n");
-    let names = Names::load(db)?;
+    let (names, places) = (Names::load(db)?, Places::load(db)?);
     for row in db.rows(&format!("{LINE} ORDER BY day DESC, id"), &[])? {
         let amount = row.int(4);
         let sign = if amount < 0 { "-" } else { "" };
@@ -506,7 +605,7 @@ pub fn csv(db: &Db) -> Result<String, String> {
             csv_field(&row.text(9)),
             csv_field(&names.exported(&row.text(6))),
             row.text(7),
-            csv_field(&row.text(8)),
+            csv_field(places.name(&row.text(8))),
         ];
         out.push_str(&fields.join(","));
         out.push('\n');

@@ -14,8 +14,6 @@ const PACE_DAYS: Day = 90;
 const MIN_PACE_DAYS: Day = 28;
 /// a date further off than this says "not at this pace" better than a year would
 const FAR: Day = 50 * 365;
-/// account types that are for saving, ticked for a new goal
-const SAVINGS: [&str; 3] = ["savings", "money market", "cd"];
 
 /// what a goal is made of, checked before it gets here.
 pub struct Goal<'a> {
@@ -33,17 +31,12 @@ pub struct Part {
     pub amount: Option<i64>,
 }
 
-/// true for an account meant for saving.
-fn is_savings(account: &Account) -> bool {
-    SAVINGS.contains(&account.subtype.to_lowercase().as_str())
-}
-
 /// accounts that can count toward a goal: anything you own, never a debt.
 pub fn choices(db: &Db) -> Result<Vec<Account>, String> {
     let mut list = accounts(db)?;
     list.retain(|account| account.kind != "owed");
     // savings first, then other cash, because that is where most goals are kept
-    list.sort_by_key(|account| (!is_savings(account), account.kind != "cash"));
+    list.sort_by_key(|account| (!account.saves, account.kind != "cash"));
     Ok(list)
 }
 
@@ -144,7 +137,7 @@ pub fn goals(db: &Db, today: Day) -> Result<Json, String> {
             ("mask", account.mask.as_str().into()),
             ("bank", account.bank.as_str().into()),
             ("balance", account.balance.into()),
-            ("saves", is_savings(account).into()),
+            ("saves", account.saves.into()),
             // below zero when more is set aside than the account still holds
             ("left", (account.balance - aside).into()),
             ("rest", rest_of(&parts, &account.id).into()),

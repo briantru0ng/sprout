@@ -4,6 +4,15 @@
 pub const LOANS: &str = "bills.loans";
 /// money moved between your own accounts. never counted as spending.
 pub const MOVE: &str = "move";
+/// more exact names for the same thing, to choose by hand. none of them is spending either.
+pub const MOVES: Slugs = &[
+    (MOVE, "Between my accounts"),
+    (TO_SAVINGS, "To or from savings"),
+    ("move.invest", "To or from investments"),
+    ("move.card", "Card payment"),
+];
+/// money put into savings or taken out, also when that account isn't connected.
+pub const TO_SAVINGS: &str = "move.savings";
 /// money earned.
 pub const INCOME: &str = "income";
 /// plaid had no idea either.
@@ -11,6 +20,9 @@ pub const UNCATEGORIZED: &str = "uncategorized";
 
 /// the group for whatever fits nowhere else.
 pub const OTHER: &str = "other";
+
+/// money that went to someone else. spending, unlike a move.
+pub const TRANSFERS: &str = "transfers";
 
 /// a top-level spending group with its (slug, name) subcategories.
 pub struct Group {
@@ -95,6 +107,16 @@ pub const GROUPS: &[Group] = &[
             ("taxes", "Taxes"),
         ],
     },
+    // plaid can't tell a friend from your own other account, so these are only filed by hand
+    Group {
+        slug: TRANSFERS,
+        name: "Transfers",
+        subs: &[
+            ("people", "Sent to people"),
+            ("family", "Family"),
+            ("general", "Other transfers"),
+        ],
+    },
     // a home for categories you add that fit nowhere else
     Group {
         slug: OTHER,
@@ -103,9 +125,44 @@ pub const GROUPS: &[Group] = &[
     },
 ];
 
+/// full slugs with their names.
+type Slugs = &'static [(&'static str, &'static str)];
+
+/// the groups that aren't spending, as (slug, name, categories). you can add to these too, but they
+/// have no limit and no place among the spending groups.
+pub const NOT_SPENDING: &[(&str, &str, Slugs)] = &[
+    (MOVE, "My own money moving", MOVES),
+    (INCOME, "Money in", &[(INCOME, "Income")]),
+];
+
+/// the test, in sql, for a column holding any kind of move.
+pub fn is_move_sql(column: &str) -> String {
+    is_in_sql(column, MOVE)
+}
+
+/// the test, in sql, for a column holding any kind of income.
+pub fn is_income_sql(column: &str) -> String {
+    is_in_sql(column, INCOME)
+}
+
+fn is_in_sql(column: &str, group: &str) -> String {
+    format!("({column} = '{group}' OR {column} LIKE '{group}.%')")
+}
+
+/// true for any kind of move between your own accounts, added ones included.
+pub fn is_move(slug: &str) -> bool {
+    slug.split('.').next() == Some(MOVE)
+}
+
+/// true for any kind of income, added ones included.
+pub fn is_income(slug: &str) -> bool {
+    slug.split('.').next() == Some(INCOME)
+}
+
 /// true for a slug the app knows, so nothing else can be stored.
 pub fn is_known(slug: &str) -> bool {
-    if [MOVE, INCOME, UNCATEGORIZED].contains(&slug) {
+    let is_move = MOVES.iter().any(|(known, _)| *known == slug);
+    if is_move || [INCOME, UNCATEGORIZED].contains(&slug) {
         return true;
     }
     slug.split_once('.').is_some_and(|(group, sub)| {
@@ -121,6 +178,9 @@ pub fn label(slug: &str) -> &'static str {
         MOVE => return "Moved",
         INCOME => return "Income",
         _ => {}
+    }
+    if let Some((_, name)) = MOVES.iter().find(|(known, _)| *known == slug) {
+        return name;
     }
     slug.split_once('.')
         .and_then(|(group, sub)| {
@@ -209,7 +269,9 @@ pub fn doubtful_move(detailed: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{GROUPS, INCOME, MOVE, UNCATEGORIZED, from_plaid, is_known, label};
+    use super::{
+        GROUPS, INCOME, MOVE, MOVES, UNCATEGORIZED, from_plaid, is_income, is_known, is_move, label,
+    };
 
     /// every detailed category in plaid's v2 taxonomy, checked dec 2026.
     const TAXONOMY: &str = include_str!("../tests/plaid-categories.txt");
@@ -246,6 +308,13 @@ mod tests {
                 assert_eq!(label(&slug), *name);
             }
         }
+        for (slug, name) in MOVES {
+            assert!(is_known(slug) && is_move(slug));
+            // an unnamed move shows as "Moved", because nobody said it was between accounts
+            assert_eq!(label(slug), if *slug == MOVE { "Moved" } else { *name });
+        }
+        assert!(!is_known("move.nope") && !is_known("income.nope"));
+        assert!(!is_move("transfers.people") && !is_income("incomes"));
         assert!(!is_known("food"));
         assert!(!is_known("food.nope"));
     }

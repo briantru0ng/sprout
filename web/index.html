@@ -3,6 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- safari would turn the numbers in a bank's text into phone links -->
+  <meta name="format-detection" content="telephone=no, date=no, address=no, email=no">
   <meta name="color-scheme" content="light dark">
   <title>Sprout</title>
   <link rel="icon" href="/icon.svg">
@@ -20,6 +22,7 @@
         <a href="#home" data-icon="dashboard">Dashboard</a>
         <a href="#look" data-icon="alert">Needs a look<span id="look-count" class="count"></span></a>
         <a href="#goals" data-icon="piggy">Goals</a>
+        <a href="#loans" data-icon="receipt">Loans</a>
         <a href="#worth" data-icon="growth">Net worth</a>
         <a href="#flow" data-icon="flow">Cash flow</a>
         <a href="#budget" data-icon="target">Budget</a>
@@ -109,14 +112,16 @@
       <h2 id="loan-title"></h2>
       <label for="loan-name">Name</label>
       <input id="loan-name" type="text" maxlength="40" autocomplete="off" required>
-      <label for="loan-balance">What you owe, in dollars</label>
-      <input id="loan-balance" type="number" inputmode="decimal" min="0" max="10000000" step="0.01" required>
-      <label for="loan-day">On this day</label>
+      <fieldset>
+        <legend>What you owe</legend>
+        <div id="loan-parts"></div>
+        <button id="loan-more" type="button" class="plain">Add another loan on this bill</button>
+      </fieldset>
+      <label for="loan-day">Balances as of</label>
       <input id="loan-day" type="date" required>
-      <label for="loan-rate">Interest a year, in percent (optional)</label>
-      <input id="loan-rate" type="number" inputmode="decimal" min="0" max="100" step="0.001">
       <label for="loan-pays">Payments that go to it</label>
       <select id="loan-pays"></select>
+      <details id="loan-split" class="splits" hidden></details>
       <p id="loan-detail" class="quiet"></p>
       <div class="buttons">
         <button class="cancel" type="button">Cancel</button>

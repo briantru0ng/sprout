@@ -66,7 +66,7 @@ const SHAPES = {
 
 /** categories, by full name first and then by group. */
 const CATEGORIES = {
-  move: "move", income: "moneyin", uncategorized: "question",
+  move: "move", "move.savings": "piggy", "move.invest": "growth", "move.card": "card", transfers: "moneyout", income: "moneyin", uncategorized: "question",
   home: "home", "home.utilities": "bolt", "home.internet": "wifi", "home.household": "sofa",
   food: "food", "food.groceries": "cart", "food.coffee": "coffee",
   transport: "car", "transport.gas": "fuel", "transport.parking": "parking", "transport.rides": "bus",

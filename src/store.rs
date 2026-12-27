@@ -1,6 +1,6 @@
 //! the database: its tables, and everything written during a sync.
 
-use crate::categories::{INCOME, LOANS, MOVE, UNCATEGORIZED, from_plaid};
+use crate::categories::{INCOME, LOANS, MOVE, UNCATEGORIZED, from_plaid, is_income_sql, is_move_sql};
 use crate::transfers::{Half, find};
 use std::collections::HashSet;
 use crate::date::{Day, parse};
@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     -- depository, credit, loan, investment or other
     type TEXT NOT NULL,
     subtype TEXT NOT NULL DEFAULT '',
+    -- checking or savings when you chose it yourself, or null to go by the bank's
+    own_subtype TEXT,
     balance INTEGER,
     currency TEXT NOT NULL DEFAULT 'USD'
 );
@@ -60,7 +62,8 @@ CREATE INDEX IF NOT EXISTS transactions_merchant ON transactions(merchant_key);
 CREATE TABLE IF NOT EXISTS transfers (
     out_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
     in_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
-    -- matched, suggested or rejected
+    -- matched, suggested, rejected by you, or filed: undone because one half was filed as
+    -- something else, for as long as it is
     status TEXT NOT NULL,
     PRIMARY KEY (out_id, in_id)
 );
@@ -100,16 +103,26 @@ CREATE UNIQUE INDEX IF NOT EXISTS goal_parts_rest ON goal_parts(account_id) WHER
 -- a loan entered by hand. its account holds the name and today's balance
 CREATE TABLE IF NOT EXISTS loans (
     account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
-    -- cents owed on the day you entered it
-    balance INTEGER NOT NULL,
+    -- the day its balances were entered for
     as_of INTEGER NOT NULL,
-    -- thousandths of a percent a year
-    rate INTEGER NOT NULL,
     -- the account that pays it, and the merchant key of those payments
     pays_from TEXT REFERENCES accounts(id) ON DELETE SET NULL,
     payee TEXT
 );
--- a payment can lower only one loan
+-- the loans on one bill, each with its own rate
+CREATE TABLE IF NOT EXISTS loan_parts (
+    account_id TEXT NOT NULL REFERENCES loans(account_id) ON DELETE CASCADE,
+    place INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    -- cents owed on the day entered
+    balance INTEGER NOT NULL,
+    -- thousandths of a percent a year
+    rate INTEGER NOT NULL,
+    -- cents it gets of a usual payment, or null to go by what it owes
+    due INTEGER,
+    PRIMARY KEY (account_id, place)
+);
+-- a payment can go to only one bill
 CREATE UNIQUE INDEX IF NOT EXISTS loans_payee ON loans(pays_from, payee);
 CREATE TABLE IF NOT EXISTS balances (
     account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -151,6 +164,12 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
 
+/// the accounts meant for saving. cash only, because every row of an investment account counts
+/// as moved, so its trades would look like money set aside.
+const SAVERS: &str = "DROP VIEW IF EXISTS savers;
+    CREATE VIEW savers AS SELECT id FROM accounts WHERE type = 'depository'
+        AND LOWER(COALESCE(own_subtype, subtype)) IN ('savings', 'money market', 'cd');";
+
 /// one place decides what each transaction counts as. every total reads this view,
 /// so two screens can never disagree.
 fn ledger_view() -> String {
@@ -164,23 +183,28 @@ fn ledger_view() -> String {
     );
     // many banks call a loan payment a transfer. once you say what it is, it counts as spending
     let loan = format!("CASE WHEN l.account_id IS NOT NULL THEN '{LOANS}' END");
+    let (is_move, is_income) = (is_move_sql("filed_as"), is_income_sql("filed_as"));
+    let is_income_rule = is_income_sql("r.category");
     format!(
         "DROP VIEW IF EXISTS ledger;
         CREATE VIEW ledger AS
-        SELECT *, CASE
+        SELECT *,
+            -- a rule covers a merchant, but a match is about this one transfer, so it wins
+            CASE WHEN matched AND NOT {is_move} THEN '{MOVE}' ELSE filed_as END AS category,
+            CASE
             -- only cash and cards count. a loan account's own side would double the payment
             WHEN account_type NOT IN ('depository', 'credit') THEN 'move'
             WHEN currency <> 'USD' THEN 'unknown'
-            WHEN matched OR category = '{MOVE}' THEN 'move'
-            WHEN category = '{INCOME}' THEN 'income'
+            WHEN matched OR {is_move} THEN 'move'
+            WHEN {is_income} THEN 'income'
             -- unexplained money arriving isn't negative spending
-            WHEN category = '{UNCATEGORIZED}' AND amount < 0 AND account_type = 'depository'
+            WHEN filed_as = '{UNCATEGORIZED}' AND amount < 0 AND account_type = 'depository'
                 THEN 'unknown'
             ELSE 'spend' END AS kind
         FROM (
             SELECT t.id, t.account_id, t.amount, t.currency, t.day, t.posted, t.pending,
                 t.merchant, t.merchant_key, t.plaid_category, t.user_category,
-                COALESCE(t.user_category, r.category, {loan}, {guess}, t.auto_category) AS category,
+                COALESCE(t.user_category, r.category, {loan}, {guess}, t.auto_category) AS filed_as,
                 t.user_category IS NULL AND r.category IS NULL AND {loan} IS NULL
                     AND {guess} IS NOT NULL AS guessed,
                 l.account_id AS loan,
@@ -190,7 +214,9 @@ fn ledger_view() -> String {
                     AND (x.out_id = t.id OR x.in_id = t.id)) AS matched
             FROM transactions t
             JOIN accounts a ON a.id = t.account_id
+            -- buying from whoever pays you isn't negative income
             LEFT JOIN rules r ON r.merchant_key = t.merchant_key
+                AND NOT ({is_income_rule} AND t.amount > 0)
             LEFT JOIN guesses g ON g.merchant_key = t.merchant_key
             LEFT JOIN loans l ON l.pays_from = t.account_id AND l.payee = t.merchant_key
         );"
@@ -208,6 +234,11 @@ pub fn open(path: &str, key: &Key) -> Result<Db, String> {
     if db.rows(has_confidence, &[])?.is_empty() {
         db.exec("ALTER TABLE transactions ADD COLUMN confidence TEXT NOT NULL DEFAULT ''")?;
     }
+    // an account's type used to be only what the bank said
+    let has_own = "SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'own_subtype'";
+    if db.rows(has_own, &[])?.is_empty() {
+        db.exec("ALTER TABLE accounts ADD COLUMN own_subtype TEXT")?;
+    }
     // goals used to take whole accounts, which is the same as having all that's left
     let whole = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'goal_accounts'";
     if !db.rows(whole, &[])?.is_empty() {
@@ -218,8 +249,44 @@ pub fn open(path: &str, key: &Key) -> Result<Db, String> {
             )
         })?;
     }
+    // the split of a payment used to be an estimate only
+    let has_due = "SELECT 1 FROM pragma_table_info('loan_parts') WHERE name = 'due'";
+    if db.rows(has_due, &[])?.is_empty() {
+        db.exec("ALTER TABLE loan_parts ADD COLUMN due INTEGER")?;
+    }
+    // a loan used to be a single balance and rate
+    let single = "SELECT 1 FROM pragma_table_info('loans') WHERE name = 'balance'";
+    if !db.rows(single, &[])?.is_empty() {
+        db.atomic(|| {
+            db.exec(
+                "INSERT OR IGNORE INTO loan_parts
+                    SELECT account_id, 0, '', balance, rate, NULL FROM loans;
+                ALTER TABLE loans DROP COLUMN balance;
+                ALTER TABLE loans DROP COLUMN rate;",
+            )
+        })?;
+    }
+    // filing half of a match used to count as your no to the pair, so it never came back
+    if meta(&db, "filed_pairs")?.is_none() {
+        db.atomic(|| {
+            let is_move = is_move_sql("COALESCE(t.user_category, r.category)");
+            db.run(
+                &format!(
+                    "UPDATE transfers SET status = 'filed' WHERE status = 'rejected' AND EXISTS
+                        (SELECT 1 FROM transactions t
+                            LEFT JOIN rules r ON r.merchant_key = t.merchant_key
+                            WHERE t.id IN (out_id, in_id) AND NOT {is_move})"
+                ),
+                &[],
+            )?;
+            set_meta(&db, "filed_pairs", "1")
+        })?;
+    }
     // in one step, because `sprout enroll` opens the database while the app is using it
-    db.atomic(|| db.exec(&ledger_view()))?;
+    db.atomic(|| {
+        db.exec(SAVERS)?;
+        db.exec(&ledger_view())
+    })?;
     Ok(db)
 }
 
@@ -274,7 +341,14 @@ pub fn save_sync(
     })
 }
 
-/// saves an account and today's balance.
+/// sets whether a cash account is for checking or savings, or goes back to what the bank says.
+/// false when there is no such cash account.
+pub fn set_subtype(db: &Db, account: &str, subtype: Option<&str>) -> Result<bool, String> {
+    let sql = "UPDATE accounts SET own_subtype = ? WHERE id = ? AND type = 'depository'";
+    Ok(db.run(sql, &[subtype.into(), account.into()])? > 0)
+}
+
+/// saves an account and today's balance. a type you chose is kept.
 fn save_account(db: &Db, item: &str, account: &Json, today: Day) -> Result<(), String> {
     let id = account
         .get("account_id")
@@ -285,7 +359,8 @@ fn save_account(db: &Db, item: &str, account: &Json, today: Day) -> Result<(), S
     let text = |key: &str| account.get(key).str().unwrap_or_default();
     let currency = balances.get("iso_currency_code").str().unwrap_or("USD");
     db.run(
-        "INSERT INTO accounts VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
+        "INSERT INTO accounts (id, item_id, name, mask, type, subtype, balance, currency)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
             name = excluded.name, mask = excluded.mask, balance = excluded.balance,
             type = excluded.type, subtype = excluded.subtype",
         &[
@@ -370,17 +445,27 @@ fn save_transaction(db: &Db, transaction: &Json) -> Result<(), String> {
 }
 
 /// looks for transfers among everything not already matched. suggestions are rebuilt each
-/// time, while confirmed and rejected pairs are kept.
+/// time, while confirmed and rejected pairs are kept. one undone by filing is kept only while
+/// a half is still filed as something else, so changing your mind brings the match back.
 pub fn match_transfers(db: &Db) -> Result<(), String> {
     db.run("DELETE FROM transfers WHERE status = 'suggested'", &[])?;
+    let still_filed = format!(
+        "DELETE FROM transfers WHERE status = 'filed' AND NOT EXISTS (SELECT 1 FROM ledger
+            WHERE id IN (out_id, in_id) AND decided AND NOT {})",
+        is_move_sql("filed_as")
+    );
+    db.run(&still_filed, &[])?;
+    let (hinted, kept) = (is_move_sql("category"), is_move_sql("user_category"));
     let halves: Vec<Half> = db
         .rows(
-            "SELECT id, account_id, posted, amount, category = ? FROM ledger
+            &format!(
+                "SELECT id, account_id, posted, amount, {hinted} FROM ledger
                 WHERE NOT matched AND loan IS NULL AND NOT pending AND currency = 'USD' AND amount <> 0
                 AND account_type IN ('depository', 'credit')
                 -- if you filed it as spending yourself, that settles it
-                AND (user_category IS NULL OR user_category = ?)",
-            &[MOVE.into(), MOVE.into()],
+                AND (user_category IS NULL OR {kept})"
+            ),
+            &[],
         )?
         .iter()
         .map(|row| Half {
@@ -393,7 +478,7 @@ pub fn match_transfers(db: &Db) -> Result<(), String> {
         .collect();
     let rejected: HashSet<(String, String)> = db
         .rows(
-            "SELECT out_id, in_id FROM transfers WHERE status = 'rejected'",
+            "SELECT out_id, in_id FROM transfers WHERE status IN ('rejected', 'filed')",
             &[],
         )?
         .iter()

@@ -31,7 +31,7 @@ def test_added_category_counts_like_any_other(app: App) -> None:
     app.plaid.add("visabank", added=[tx("a", "visa", 6, 0, "Boba Bar", "FOOD_AND_DRINK_RESTAURANT"), tx("b", "visa", 7, 1, "Boba Bar", "FOOD_AND_DRINK_RESTAURANT")])
     both(app)
     slug = app.post("/api/category/save", {"name": " Boba ", "group": "food"})["slug"]
-    app.post("/api/category", {"id": "a", "category": slug, "always": True})
+    app.post("/api/category", {"ids": ["a"], "category": slug, "always": True})
     assert {line["label"] for line in app.get("/api/activity?q=boba")["lines"]} == {"Boba"}
     assert app.get("/api/activity?group=food")["spent"] == 1300
     assert app.get(f"/api/activity?group={slug}")["spent"] == 1300
@@ -41,7 +41,7 @@ def test_added_category_counts_like_any_other(app: App) -> None:
     assert app.get("/api/activity?q=boba")["lines"][0]["label"] == "Bubble tea"
     app.post("/api/category/remove", {"id": own["own"]})
     assert {line["label"] for line in app.get("/api/activity?q=boba")["lines"]} == {"Eating out"}
-    app.post("/api/category", {"id": "a", "category": slug}, expect=400)
+    app.post("/api/category", {"ids": ["a"], "category": slug}, expect=400)
     # the number isn't used again, so an old page can't file into a different category
     assert app.post("/api/category/save", {"name": "Snacks", "group": "food"})["slug"] != slug
 
@@ -50,7 +50,7 @@ def test_bad_categories_are_refused(app: App) -> None:
     """names must be new in their group, sensible, and in a real group."""
     app.post("/api/category/save", {"name": "Pets", "group": "other"})
     for body, status in [({"name": "pets", "group": "other"}, 409), ({"name": "coffee", "group": "food"}, 409), ({"name": "  ", "group": "food"}, 400),
-                         ({"name": "x" * 41, "group": "food"}, 400), ({"name": "Tea", "group": "move"}, 400), ({"name": "Tea", "id": 99}, 404)]:
+                         ({"name": "x" * 41, "group": "food"}, 400), ({"name": "Tea", "group": "nope"}, 400), ({"name": "card payment", "group": "move"}, 409), ({"name": "Income", "group": "income"}, 409), ({"name": "Tea", "id": 99}, 404)]:
         app.post("/api/category/save", body, expect=status)
     app.post("/api/category/save", {"name": "Pets", "group": "home"})
     app.post("/api/category/remove", {"id": 99}, expect=404)
@@ -139,6 +139,21 @@ def test_review_explains_itself(app: App) -> None:
     both(app)
     [item] = app.get("/api/home")["review"]
     assert (item["type"], item["bank_says"], item["account"], item["mask"], item["bank"]) == ("one_sided", "a deposit", "Savings", "2222", "checkingbank bank")
-    app.post("/api/category", {"id": "int", "category": "income"})
+    app.post("/api/category", {"ids": ["int"], "category": "income"})
     assert app.get("/api/home")["review"] == []
     assert app.sql("SELECT kind FROM ledger WHERE id = 'int'") == [("income",)]
+
+
+def test_several_filed_at_once(app: App) -> None:
+    """a selection is filed together or not at all, and its merchants can be remembered."""
+    app.plaid.add("checkingbank", added=[tx(key, "chk", 10, 3, name, "OTHER_OTHER") for key, name in [("a", "One"), ("b", "Two"), ("c", "Three")]])
+    both(app)
+    send = {"ids": ["a", "b"], "category": "food.out"}
+    for wrong, status in [({"ids": []}, 400), ({"ids": ["a", 5]}, 400), ({"ids": ["a"] * 201}, 400), ({"ids": ["a", "gone"]}, 404), ({"category": "nope"}, 400)]:
+        app.post("/api/category", {**send, **wrong}, status)
+    assert len(app.get("/api/home")["review"]) == 3
+    app.post("/api/category", send)
+    assert [item["id"] for item in app.get("/api/home")["review"]] == ["c"]
+    app.post("/api/category", {"ids": ["b", "c"], "category": "fun.out", "always": True})
+    assert app.sql("SELECT id, category FROM ledger ORDER BY id") == [("a", "food.out"), ("b", "fun.out"), ("c", "fun.out")]
+    assert app.sql("SELECT merchant_key FROM rules ORDER BY 1") == [("three",), ("two",)]

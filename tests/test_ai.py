@@ -108,11 +108,23 @@ def test_your_choice_beats_the_guess(app: Any) -> None:
     app.ollama.known = {"Pho Spot": "food.out"}
     load(app, [lost("a", 12, "Pho Spot")])
     until(lambda: app.get("/api/home")["guesses"])
-    app.post("/api/category", {"id": "a", "category": "fun.out", "always": True})
+    app.post("/api/category", {"ids": ["a"], "category": "fun.out", "always": True})
     assert (categories(app)["a"], app.get("/api/home")["guesses"]) == ("fun.out", [])
 
 
+def test_your_own_income_and_moves_are_off_limits(app: Any) -> None:
+    """a category you added under income or moves can't be picked by the model either."""
+    app.start()
+    slugs = [app.post("/api/category/save", {"name": "Mine", "group": group})["slug"] for group in ["income", "move"]]
+    app.stop()
+    app.ollama.known = {"Odd One": slugs[0], "Odd Two": slugs[1]}
+    load(app, [lost("a", 12, "Odd One"), lost("b", 12, "Odd Two")])
+    until(lambda: len(app.sql("SELECT * FROM guesses")) == 2)
+    assert set(app.sql("SELECT kind, category FROM ledger")) == {("spend", "uncategorized")}
+
+
 @mark.parametrize("reply", [
+    {"answers": [{"id": 0, "category": "move.savings"}]}, {"answers": [{"id": 0, "category": "transfers.people"}]},
     {"answers": [{"id": 0, "category": "move"}]}, {"answers": [{"id": 0, "category": "income"}]},
     {"answers": [{"id": 0, "category": "uncategorized"}]}, {"answers": [{"id": 0, "category": "food"}]},
     {"answers": [{"id": 0, "category": "yachts.big"}]}, {"answers": [{"id": 7, "category": "food.out"}]},
@@ -189,7 +201,7 @@ def test_summary_follows_the_facts(app: Any) -> None:
     assert seen["headline"] == "You had an ordinary month." and len(seen["facts"]) == 1
     sent = app.ollama.asked("headline")[-1]["messages"][-1]["content"]
     assert "Netflix went up from $15.49 to $17.99." in sent and "2 monthly charges add up to $68." in sent
-    app.post("/api/category", {"id": "fee", "category": "food.out"})
+    app.post("/api/category", {"ids": ["fee"], "category": "food.out"})
     seen = app.get("/api/home")["insights"]
     assert seen["headline"] == "" and len(seen["facts"]) > 1
 

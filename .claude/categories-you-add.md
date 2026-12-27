@@ -14,7 +14,11 @@ lets a person add a category when no built-in one fits.
 - the csv shows the name instead of the number
 - removing one also removes its rules and guesses, and purchases go back to how they were sorted
 
+- they can go under income and moves too, `NOT_SPENDING`, and then count like the built-in ones there. those
+  two have no limit. test with `is_income` and `is_move`, or their sql forms, never against the plain slug
+
 ## Constraints & decisions
+- the local model is never offered one under income, moves or transfers
 - only categories can be added, not groups, because groups carry colours, limits and pie order
 - numbers are never reused, or an old page could file into the wrong category
 - anything that shows a category must use `Names::label`, not `categories::label`

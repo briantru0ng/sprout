@@ -2,8 +2,8 @@
 
 use crate::session::{Attempt, DEMO_CODE, has_demo_code, is_enrolled, is_signed_in, sign_in, sign_out};
 use crate::plaid::{PlaidError, exchange, link_token, remove};
-use crate::categories::{GROUPS, MOVE};
-use crate::store::{match_transfers, meta, set_meta};
+use crate::categories::{GROUPS, is_income, is_income_sql, is_move};
+use crate::store::{match_transfers, meta, set_meta, set_subtype};
 use crate::loans::{self, Loan, MAX_LOANS};
 use crate::own::{MAX_OWN, Names, is_choice};
 use crate::goals::{self, Goal, MAX_GOALS, Part};
@@ -18,6 +18,7 @@ use crate::worth::worth;
 use crate::plan;
 use crate::own;
 use crate::sync::App;
+use std::collections::HashSet;
 use std::sync::Arc;
 use crate::report;
 use std::thread;
@@ -27,6 +28,9 @@ const LINK_LIFETIME: i64 = 30 * 60;
 
 /// plenty for a sentence, and too little to stuff the model with
 const MAX_QUESTION: usize = 300;
+
+/// the most transactions filed in one go, so one request can't hold the database for long
+const MAX_FILED: usize = 200;
 
 /// a million dollars a month, in cents. anything above is a typo
 const MAX_LIMIT: i64 = 100_000_000;
@@ -328,6 +332,7 @@ fn write(app: &Arc<App>, request: &Request) -> Answer {
         "/api/loan" => save_loan(app, &body),
         "/api/loan/remove" => remove_loan(app, &body),
         "/api/limit" => set_limit(app, &body),
+        "/api/account/type" => set_type(app, &body),
         "/api/transfer" => decide_transfer(app, &body),
         "/api/guesses" => accept_guesses(app, &body),
         "/api/ask" => ask(app, &body),
@@ -357,39 +362,81 @@ fn sync_now(app: &App) -> Answer {
     }
 }
 
-/// files a transaction, and optionally everything from the same merchant.
+/// files one or more transactions, and optionally everything from the same merchants. all of them
+/// or none, so a failure can't leave half a selection filed. `left` is how many from the same
+/// merchants keep an older choice of their own, and `all` changes those too.
 fn set_category(app: &App, body: &Json) -> Answer {
-    let (id, category) = (field(body, "id")?, field(body, "category")?);
+    let category = field(body, "category")?;
+    let ids: Vec<&str> = body
+        .get("ids")
+        .items()
+        .iter()
+        .filter_map(Json::str)
+        .collect();
+    if ids.is_empty() || ids.len() != body.get("ids").items().len() {
+        return refuse(400, "The request was missing something.");
+    }
+    if ids.len() > MAX_FILED {
+        return refuse(400, "That's too many at once. Pick 200 or fewer.");
+    }
     let db = app.db();
     if !is_choice(&Names::load(&db)?, category) {
         return refuse(400, "That category doesn't exist.");
     }
-    let rows = db.rows(
-        "SELECT merchant_key FROM transactions WHERE id = ?",
-        &[id.into()],
-    )?;
-    let Some(row) = rows.first() else {
-        return refuse(404, "That transaction is gone. Reload the page.");
-    };
-    db.atomic(|| {
-        let mut own = Some(category);
-        if body.get("always").is_true() {
-            let sql = "INSERT INTO rules VALUES (?, ?)
-                ON CONFLICT(merchant_key) DO UPDATE SET category = excluded.category";
-            db.run(sql, &[row.text(0).into(), category.into()])?;
-            // the rule covers this one too, so later changes to the rule reach it
-            own = None;
+    let mut merchants = Vec::new();
+    for id in &ids {
+        let sql = "SELECT merchant_key, amount FROM transactions WHERE id = ?";
+        let rows = db.rows(sql, &[(*id).into()])?;
+        let Some(row) = rows.first() else {
+            return refuse(404, "That transaction is gone. Reload the page.");
+        };
+        merchants.push((row.text(0), row.int(1)));
+    }
+    let (always, all) = (body.get("always").is_true(), body.get("all").is_true());
+    let left = db.atomic(|| {
+        for (id, (merchant, amount)) in ids.iter().zip(&merchants) {
+            if always {
+                let sql = "INSERT INTO rules VALUES (?, ?)
+                    ON CONFLICT(merchant_key) DO UPDATE SET category = excluded.category";
+                db.run(sql, &[merchant.as_str().into(), category.into()])?;
+            }
+            // a rule covers this one too, so later changes to the rule reach it
+            // except money out filed as income, which a rule never does by itself
+            let is_covered = always && !(is_income(category) && *amount > 0);
+            let own = (!is_covered).then_some(category);
+            let sql = "UPDATE transactions SET user_category = ? WHERE id = ?";
+            db.run(sql, &[own.into(), (*id).into()])?;
+            if !is_move(category) {
+                // calling it spending means it was not a transfer after all
+                let sql =
+                    "UPDATE transfers SET status = 'filed' WHERE status <> 'rejected' AND (out_id = ?1 OR in_id = ?1)";
+                db.run(sql, &[(*id).into()])?;
+            }
         }
-        let sql = "UPDATE transactions SET user_category = ? WHERE id = ?";
-        db.run(sql, &[own.into(), id.into()])?;
-        if category != MOVE {
-            // calling it spending means it was not a transfer after all
-            let sql = "UPDATE transfers SET status = 'rejected' WHERE out_id = ?1 OR in_id = ?1";
-            db.run(sql, &[id.into()])?;
+        let mut left = 0;
+        let mut seen = HashSet::new();
+        for (merchant, _) in &merchants {
+            if !always || !seen.insert(merchant) {
+                continue;
+            }
+            // the same ones an income rule skips are left out here
+            let older = format!(
+                "merchant_key = ?1 AND user_category <> ?2 AND NOT ({} AND amount > 0)",
+                is_income_sql("?2")
+            );
+            let values = [merchant.as_str().into(), category.into()];
+            if all {
+                let sql = format!("UPDATE transactions SET user_category = NULL WHERE {older}");
+                db.run(&sql, &values)?;
+            } else {
+                let sql = format!("SELECT COUNT(*) FROM transactions WHERE {older}");
+                left += db.rows(&sql, &values)?.first().map_or(0, |row| row.int(0));
+            }
         }
-        match_transfers(&db)
+        match_transfers(&db)?;
+        Ok(left)
     })?;
-    Ok(obj([("ok", true.into())]))
+    Ok(obj([("ok", true.into()), ("left", left.into())]))
 }
 
 /// a name someone typed, tidied up.
@@ -417,7 +464,7 @@ fn save_category(app: &App, body: &Json) -> Answer {
         return Ok(obj([("slug", own.slug.as_str().into())]));
     }
     let group = field(body, "group")?;
-    if !GROUPS.iter().any(|known| known.slug == group) {
+    if !own::is_group(group) {
         return refuse(400, "That group doesn't exist.");
     }
     if names.is_taken(group, name, None) {
@@ -523,20 +570,57 @@ fn remove_goal(app: &App, body: &Json) -> Answer {
     Ok(obj([("ok", true.into())]))
 }
 
-/// adds a loan by hand, or changes one.
-fn save_loan(app: &App, body: &Json) -> Answer {
-    let name = typed_name(body)?;
-    let balance = match body.get("balance").int() {
+/// one of the loans on a bill.
+fn loan_part(part: &Json) -> Result<loans::Part, Refusal> {
+    let name = part.get("name").str().unwrap_or_default().trim();
+    if name.chars().count() > MAX_NAME || name.contains(char::is_control) {
+        return refuse(400, "A name can have up to 40 characters.");
+    }
+    let balance = match part.get("balance").int() {
         Some(cents) if (0..=MAX_OWED).contains(&cents) => cents,
         _ => return refuse(400, "What's owed must be between $0 and $10,000,000."),
     };
-    let rate = match body.get("rate") {
+    let rate = match part.get("rate") {
         Json::Null => 0,
         rate => match rate.int() {
             Some(rate) if (0..=MAX_RATE).contains(&rate) => rate,
             _ => return refuse(400, "The interest rate must be between 0% and 100%."),
         },
     };
+    let due = match part.get("due") {
+        Json::Null => None,
+        due => match due.int() {
+            Some(cents) if (0..=MAX_OWED).contains(&cents) => Some(cents),
+            _ => return refuse(400, "A share must be between $0 and $10,000,000."),
+        },
+    };
+    Ok(loans::Part {
+        name: name.to_string(),
+        balance,
+        rate,
+        due,
+    })
+}
+
+/// adds a loan by hand, or changes one.
+fn save_loan(app: &App, body: &Json) -> Answer {
+    let name = typed_name(body)?;
+    let mut parts = Vec::new();
+    for part in body.get("parts").items() {
+        parts.push(loan_part(part)?);
+    }
+    if parts.is_empty() || parts.len() > MAX_LOANS {
+        return refuse(400, "Enter between 1 and 20 loans.");
+    }
+    if parts.iter().any(|part| part.due.is_some()) && parts.iter().any(|part| part.due.is_none()) {
+        return refuse(
+            400,
+            "Say what every loan gets of the payment, or none of them.",
+        );
+    }
+    if parts.iter().map(|part| part.balance).sum::<i64>() > MAX_OWED {
+        return refuse(400, "What's owed can't be more than $10,000,000.");
+    }
     let id = body.get("id").str().unwrap_or_default();
     let today = local_now().0;
     let db = app.db();
@@ -575,9 +659,8 @@ fn save_loan(app: &App, body: &Json) -> Answer {
     let loan = Loan {
         id: id.to_string(),
         name: name.to_string(),
-        balance,
         as_of,
-        rate,
+        parts,
         pays,
     };
     loans::save(&db, &loan, today)?;
@@ -604,6 +687,22 @@ fn set_limit(app: &App, body: &Json) -> Answer {
         },
     };
     plan::set_limit(&app.db(), group, amount)?;
+    Ok(obj([("ok", true.into())]))
+}
+
+/// says whether an account is for checking or savings. null goes back to the bank's word.
+fn set_type(app: &App, body: &Json) -> Answer {
+    let account = field(body, "account")?;
+    let subtype = match body.get("type") {
+        Json::Null => None,
+        subtype => match subtype.str() {
+            Some(name @ ("checking" | "savings")) => Some(name),
+            _ => return refuse(400, "An account can be checking or savings."),
+        },
+    };
+    if !set_subtype(&app.db(), account, subtype)? {
+        return refuse(404, "Only a checking or savings account can change type.");
+    }
     Ok(obj([("ok", true.into())]))
 }
 

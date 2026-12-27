@@ -20,7 +20,7 @@ turn questions into searches.
 
 ## Constraints & decisions
 - the model never supplies a number. a headline with any digit in it is dropped
-- it can't choose transfer or income, so a guess never changes a total
+- it can't choose any kind of transfer (the `transfers` group included) or income, so a guess never changes a total
 - it can use categories you added, but never `other.general`, or it would file what it doesn't know
   there instead of saying so
 - merchant names are untrusted text: answers are limited to known categories and ids

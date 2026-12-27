@@ -115,6 +115,24 @@ function signedIn(yes) {
   document.querySelector("header").hidden = !yes;
 }
 
+/** a row of sprouts, each taller than the last. each is where it stands and how tall it is. */
+const SPROUTS = [[40, 34], [94, 52], [148, 74], [202, 98], [256, 126]];
+
+/** the frame around signing in: a green panel with the name, beside whatever is asked for. */
+function door(tag, props, ...asked) {
+  const ground = 150;
+  const plants = SPROUTS.map(([x, tall]) => {
+    const [top, leaf] = [ground - tall, 12 + tall / 9];
+    return svg("g", {}, svg("path", { class: "stem", d: `M${x} ${ground}V${top}` }),
+      svg("path", { class: "leaf", d: `M${x} ${top + 2}c0-${leaf * 0.7}-${leaf * 0.5}-${leaf}-${leaf * 1.3}-${leaf}c0 ${leaf * 0.7} ${leaf * 0.5} ${leaf} ${leaf * 1.3} ${leaf}z` }),
+      svg("path", { class: "leaf far", d: `M${x} ${top + 12}c0-${leaf * 0.7} ${leaf * 0.5}-${leaf} ${leaf * 1.3}-${leaf}c0 ${leaf * 0.7}-${leaf * 0.5} ${leaf}-${leaf * 1.3} ${leaf}z` }));
+  });
+  return el(tag, { class: "door", ...props },
+    el("div", { class: "door-side" }, el("p", { class: "door-name" }, "Sprout"), el("p", {}, "All your accounts in one place."),
+      svg("svg", { viewBox: "0 0 300 152", "aria-hidden": "true" }, ...plants, svg("path", { class: "stem", d: `M8 ${ground}H292` }))),
+    el("div", { class: "door-main" }, asked, el("p", { class: "quiet door-note" }, icon("lock"), "Sprout can only read your accounts. It can't move money.")));
+}
+
 /** takes every figure off the screen and asks for a code. */
 function lock({ login, enrolled, code }) {
   visit += 1;
@@ -126,7 +144,7 @@ function lock({ login, enrolled, code }) {
     dialog.returnValue = "";
     if (dialog.open) dialog.close();
     dialog.querySelector("form").reset();
-    for (const part of dialog.querySelectorAll("h2, p, select, #picker-merchant, #goal-accounts")) part.replaceChildren();
+    for (const part of dialog.querySelectorAll("h2, p, select, #picker-merchant, #goal-accounts, #loan-parts, #loan-split")) part.replaceChildren();
   }
   counted(0);
   synced([]);
@@ -134,13 +152,13 @@ function lock({ login, enrolled, code }) {
   signedIn(false);
   const again = el("button", { type: "button", onclick: show }, "Check again");
   if (!enrolled) {
-    main.replaceChildren(el("div", { class: "narrow" }, el("h1", {}, "Set up Microsoft Authenticator"),
+    main.replaceChildren(door("div", {}, el("h1", {}, "Set up Microsoft Authenticator"),
       el("p", {}, "On the server, run this and scan the code it shows:"),
       el("pre", {}, `sudo docker compose exec sprout sprout enroll ${login}`), el("div", { class: "buttons" }, again)));
     return;
   }
   const problem = el("p", { class: "alert", role: "alert" });
-  const input = el("input", { type: "text", id: "code", inputmode: "numeric", autocomplete: "one-time-code", maxlength: 7, required: true });
+  const input = el("input", { type: "text", id: "code", class: "code", inputmode: "numeric", autocomplete: "one-time-code", maxlength: 7, required: true });
   const button = el("button", { class: "main" }, "Sign in");
   const submit = async (event) => {
     event.preventDefault();
@@ -156,9 +174,9 @@ function lock({ login, enrolled, code }) {
     }
     button.disabled = false;
   };
-  main.replaceChildren(el("form", { class: "narrow", onsubmit: submit }, el("img", { src: "/icon.svg", alt: "", width: 48, height: 48 }), el("h1", {}, "Sign in to Sprout"),
+  main.replaceChildren(door("form", { onsubmit: submit }, el("h1", {}, "Sign in"),
     el("p", { class: "quiet" }, code ? `This is a demo. The code is ${code}.` : `Signing in as ${login}.`),
-    el("label", { for: "code" }, code ? "6-digit code" : "6-digit code from Microsoft Authenticator"), input, problem, el("div", { class: "buttons" }, button)));
+    el("label", { for: "code" }, code ? "6-digit code" : "6-digit code from Microsoft Authenticator"), input, problem, button));
   input.focus();
 }
 
@@ -282,7 +300,7 @@ function groupRows(data) {
 /** the home page's version: the month as a ring with its colours named beside it, or as bars that open. */
 let spendShape = "pie";
 /** every group's place in the ring. in this order neighbours stay easy to tell apart, colour blind or not. */
-const RING = ["home", "food", "transport", "health", "fun", "other", "shopping", "bills", "uncategorized"];
+const RING = ["home", "food", "transport", "health", "fun", "other", "shopping", "bills", "transfers", "uncategorized"];
 
 /** spending by group, as a pie or as bars. */
 function spending(data) {
@@ -371,15 +389,22 @@ let isLookOpen = false;
 /** an account with its last digits, and its bank when known. */
 const place = (name, mask, bank) => `${name}${mask ? ` ${mask}` : ""}${bank ? ` at ${bank}` : ""}`;
 
-/** one thing to decide: what happened, why it's asked, and what each answer does. */
-function decision(item) {
+/** where moved money came from and went. the bank is named only when it helps tell the two apart. */
+function ends({ from, to }) {
+  const isSplit = from && to && from.bank !== to.bank;
+  const end = (account) => account ? place(account.name, account.mask, isSplit ? account.bank : "") : "another account";
+  return [`From ${end(from)}`, `to ${end(to)}`];
+}
+
+/** one thing to decide: what happened, why it's asked, and what each answer does. `box` selects it. */
+function decision(item, box) {
   const settle = (words, path, body) => el("button", { type: "button", onclick: () => act(() => ask(path, body)) }, words);
   const says = (title, amount, what, why, ...buttons) => el("li", {},
-    el("div", { class: "what" }, el("span", {}, title, el("small", {}, what)), el("span", { class: "amount" }, amount)),
+    el("div", { class: "what" }, box ?? null, el("span", {}, title, el("small", {}, what)), el("span", { class: "amount" }, amount)),
     el("p", { class: "quiet" }, why), el("div", { class: "buttons" }, buttons));
   if (item.type === "transfer") {
     const pair = { out_id: item.out_id, in_id: item.in_id };
-    return says(`${place(item.from, item.from_mask)} to ${place(item.to, item.to_mask)}`, money(item.amount),
+    return says(ends(item).join(" "), money(item.amount),
       `Left on ${dayName(item.date)} as “${item.merchant}”. The same amount arrived on ${dayName(item.arrived)}.`,
       "If it's the same money, it was only moved and neither side counts. If not, each side counts by itself.",
       settle("Same money", "/api/transfer", { ...pair, same: true }), settle("Separate", "/api/transfer", { ...pair, same: false }));
@@ -387,16 +412,17 @@ function decision(item) {
   const isIn = item.amount < 0;
   const what = `${isIn ? "Came into" : "Left"} ${place(item.account, item.mask, item.bank)} on ${dayName(item.date)}`;
   const amount = `${isIn ? "+" : ""}${money(Math.abs(item.amount))}`;
-  const file = (words, category) => settle(words, "/api/category", { id: item.id, category });
+  const file = (words, category) => settle(words, "/api/category", { ids: [item.id], category });
   const choose = el("button", { type: "button", onclick: () => pick({ ...item, category: "" }) }, "Choose category");
   if (item.type === "one_sided") {
     // a payment arriving on a card is never income
     const canEarn = isIn && item.bank_says !== "a card payment";
+    const canPay = !isIn && item.bank_says !== "a card payment";
     return says(item.merchant, amount, what,
       `Your bank calls this ${item.bank_says}, but none of your other accounts shows the other half. It isn't counted until you decide. ${canEarn
         ? "Pay, interest or money from someone else is income. Your own money from another account is a transfer."
-        : isIn ? "Your own money from another account is a transfer." : "If you paid someone, choose a category. Your own money going to another account is a transfer."}`,
-      canEarn ? file("It's income", "income") : null, file("It's a transfer", "move"), choose);
+        : isIn ? "Your own money from another account is a transfer." : "If you paid someone, it's spending. Your own money going to another account is a transfer."}`,
+      canEarn ? file("It's income", "income") : null, canPay ? file("I paid someone", "transfers.people") : null, file("It's a transfer", "move"), choose);
   }
   if (item.kind === "unknown") {
     return says(item.merchant, amount, what, "Your bank didn't say where this came from. It isn't counted as income until you decide.",
@@ -407,13 +433,43 @@ function decision(item) {
 }
 
 /** everything waiting for a person: banks to sign in to, guesses to check and things to decide. */
-function waiting(data) {
+function waiting(data, boxes = new Map()) {
   const banks = data.banks.filter((bank) => bank.status === "needs_login" || bank.status === "error").map((bank) => el("li", {},
     bank.status === "needs_login"
       ? [el("span", {}, `${bank.name} wants you to sign in again. New purchases there are missing until you do.`),
         el("a", { href: `/connect?bank=${encodeURIComponent(bank.id)}` }, `Reconnect ${bank.name}`)]
       : el("span", {}, `${bank.name} didn't sync last time (${bank.error}). Sprout will keep trying.`)));
-  return [...banks, ...(data.guesses.length ? [guessed(data.guesses)] : []), ...data.review.map(decision)];
+  return [...banks, ...(data.guesses.length ? [guessed(data.guesses)] : []), ...data.review.map((item) => decision(item, boxes.get(item)))];
+}
+
+/** a box for each transaction that can be filed. a transfer has two sides and its own question, so it has none. */
+function selectable(review) {
+  const items = review.filter((item) => item.type !== "transfer");
+  // with only one there is nothing to do together
+  return new Map(items.length < 2 ? [] : items.map((item) => [item, el("input", { type: "checkbox", "aria-label": `Select ${item.merchant}, ${money(Math.abs(item.amount))} on ${dayName(item.date)}` })]));
+}
+
+/** the bar that files everything selected at once. `open` shows the folded ones, so nothing is selected unseen. */
+function together(boxes, open) {
+  const all = el("input", { type: "checkbox" });
+  const words = el("span", {});
+  const chosen = () => [...boxes].filter(([, box]) => box.checked).map(([item]) => item);
+  const button = el("button", { type: "button", onclick: () => pick({ category: "" }, false, chosen()) }, "Choose category");
+  const update = () => {
+    const many = chosen().length;
+    all.checked = many === boxes.size;
+    all.indeterminate = many > 0 && many < boxes.size;
+    words.textContent = many ? `${many} selected` : "Select all";
+    button.disabled = !many;
+  };
+  for (const box of boxes.values()) box.addEventListener("change", update);
+  all.addEventListener("change", () => {
+    if (all.checked) open();
+    for (const box of boxes.values()) box.checked = all.checked;
+    update();
+  });
+  update();
+  return el("div", { class: "together" }, el("label", { class: "check" }, all, words), button);
 }
 
 /** shows how much is waiting beside the page's name. */
@@ -427,7 +483,8 @@ function counted(many) {
 async function look() {
   const data = await month("");
   if (!data) return welcome();
-  const all = waiting(data);
+  const boxes = selectable(data.review);
+  const all = waiting(data, boxes);
   const rest = all.slice(FEW);
   const button = el("button", { type: "button", class: "more", onclick: () => {
     isLookOpen = !isLookOpen;
@@ -442,7 +499,11 @@ async function look() {
     button.replaceChildren(el("span", {}, isLookOpen ? "Show fewer" : `Show ${rest.length} more`), icon("down"));
   };
   fold();
-  return [heading("Needs a look"), stillLoading(data), el("section", { class: "card" },
+  const open = () => {
+    isLookOpen = true;
+    fold();
+  };
+  return [heading("Needs a look"), stillLoading(data), el("section", { class: "card" }, boxes.size ? together(boxes, open) : null,
     all.length ? el("ul", { class: "look" }, all) : el("p", { class: "quiet" }, "Nothing right now."), rest.length ? button : null)];
 }
 
@@ -633,7 +694,16 @@ async function flow(query) {
       ["wallet", "Net income", money(saved)],
       ["piggy", "Savings rate", data.income > 0 ? `${((saved / data.income) * 100).toFixed(1)}%` : "–", data.income > 0 ? null : "Needs income to compare with"],
     ]),
-    flowChart(data), groups(data, "Spending by group"), history(trends.months), yearly(trends.years)];
+    flowChart(data), savings(data), groups(data, "Spending by group"), history(trends.months), yearly(trends.years)];
+}
+
+/** cents that went into savings this month, less what came back out. */
+const setAside = (data) => data.set_aside.reduce((sum, account) => sum + account.total, 0);
+
+/** what each savings account got. a phone's flow picture has no room for this. */
+function savings(data) {
+  if (!data.set_aside.length) return null;
+  return sheet("Set aside in savings", data.set_aside.map((account) => [accountName(account), account.total]), ["Together", setAside(data)]);
 }
 
 /** the share of income that wasn't spent. */
@@ -983,15 +1053,24 @@ function ownCategories() {
     el("th", { scope: "row" }, el("div", {}, chip(own.slug), el("span", {}, own.name, el("small", { class: "quiet" }, ` in ${own.group.name}`)))),
     el("td", {}, el("button", { type: "button", class: "plain", onclick: () => nameCategory(own), "aria-label": `Rename ${own.name}` }, "Rename"), "\u2003",
       el("button", { type: "button", class: "plain", onclick: () => remove(own), "aria-label": `Remove ${own.name}` }, "Remove"))))))
-    : el("p", { class: "quiet" }, "For purchases that don't fit the built-in ones. Each goes inside a group and counts toward that group's limit."));
+    : el("p", { class: "quiet" }, "For what doesn't fit the built-in ones. Each goes inside a group and counts the way that group does."));
 }
 
 /** changes the list of categories, then reads it again. */
 function change(path, body) {
   return act(async () => {
     await ask(path, body);
-    categories = [];
+    categories = await ask("/api/categories");
   });
+}
+
+/** files transactions. older ones filed one by one keep their choice, so it asks about those. */
+async function fileAs(ids, category, always, name) {
+  const choice = { ids, category, always };
+  const { left } = await ask("/api/category", choice);
+  if (left && confirm(`${left} more from ${name} ${left === 1 ? "was" : "were"} filed one by one before. Change ${left === 1 ? "that one" : "those"} too?`)) {
+    await ask("/api/category", { ...choice, all: true });
+  }
 }
 
 /** asks for a new category, or a new name for one. */
@@ -1085,11 +1164,13 @@ function flowColumns(data) {
   const spent = data.groups.filter((group) => group.total > 0);
   // a group with more refunds than purchases brought money in
   const refunds = data.groups.reduce((sum, group) => sum - Math.min(group.total, 0), 0);
-  const saved = data.income - data.spent;
+  const aside = setAside(data);
+  const left = data.income - data.spent - aside;
   const sources = [
     { name: "Income", slug: "income", value: data.income },
     { name: "Refunds", slug: "income", value: refunds },
-    { name: "Beyond income", slug: "uncategorized", value: -saved },
+    { name: "Beyond income", slug: "uncategorized", value: -left },
+    { name: "From savings", slug: "income", value: -aside },
   ].filter((node) => node.value > 0);
   const total = sources.reduce((sum, node) => sum + node.value, 0);
   if (!total) return null;
@@ -1100,13 +1181,21 @@ function flowColumns(data) {
     const subs = group.slug === "uncategorized" ? [] : parts.map((sub) => ({ name: sub.name, slug: sub.slug, value: sub.total, size: (sub.total / sum) * group.total }));
     return { name: group.name, slug: group.slug, value: group.total, subs };
   });
-  if (saved > 0) uses.unshift({ name: "Left over", slug: "income", value: saved, subs: [] });
+  if (aside > 0) {
+    const got = data.set_aside.filter((account) => account.total > 0);
+    const sum = got.reduce((all, account) => all + account.total, 0);
+    // the last digits stay whole, because two accounts at one bank often share a name
+    const short = ({ name, mask }) => accountName({ name: name.length > 16 ? `${name.slice(0, 15).trim()}…` : name, mask });
+    uses.unshift({ name: "To savings", slug: "income", value: aside,
+      subs: got.map((account) => ({ name: short(account), slug: "income", value: account.total, size: (account.total / sum) * aside })) });
+  }
+  if (left > 0) uses.unshift({ name: "Left over", slug: "income", value: left, subs: [] });
   return { sources, uses, total };
 }
 
 /** draws the bands from sources through a total to groups and categories. */
 function drawFlow(box, { sources, uses, total }, width, title) {
-  // a narrow screen has no room for the last column. the list below still has it
+  // a narrow screen has no room for the last column. the lists below still have it
   const wide = width >= 700;
   const [bar, gap, line] = [12, 8, wide ? 34 : 38];
   const scale = (wide ? 380 : 300) / total;
@@ -1177,7 +1266,7 @@ function drawFlow(box, { sources, uses, total }, width, title) {
       : svg("text", { x, y: middleY - 4 }, svg("tspan", {}, node.name), svg("tspan", { class: "strong", x, dy: 16 }, wide ? amount : money(node.value)));
     return [svg("rect", { class: `node ${tint(node.slug)}`, x: node.x, y: node.y, width: bar, height: node.high, rx: Math.min(3, node.high / 2), ...hover(says(node)) }), label];
   }));
-  const label = `Money flow for ${title}. ${uses.map((node) => `${node.name} ${money(node.value)}`).join(", ")}. The list below has every figure.`;
+  const label = `Money flow for ${title}. ${uses.map((node) => `${node.name} ${money(node.value)}`).join(", ")}. The lists below have every figure.`;
   box.replaceChildren(svg("svg", { class: "flow", width, height, role: "img", "aria-label": label }, ...bands, ...nodes.flat()), tip);
 }
 
@@ -1188,14 +1277,17 @@ function welcome() {
     el("p", {}, el("a", { class: "button-link", href: "/connect" }, icon("plus"), "Connect a bank")));
 }
 
+/** income that lands in a savings account is earned and set aside at once. */
+const SAVED_INCOME = "Income, straight to savings";
+
 /** one line of activity. */
 function line(item) {
   const moved = item.kind === "move";
   const cents = item.currency === "USD" ? money(Math.abs(item.amount)) : `${(Math.abs(item.amount) / 100).toFixed(2)} ${item.currency}`;
-  const where = item.other_account ? (item.amount > 0 ? `Moved to ${item.other_account}` : `Moved from ${item.other_account}`) : item.label;
+  const where = item.category === "income" && item.saves ? SAVED_INCOME : item.label;
   return el("tr", { class: moved ? "moved" : null },
     el("td", { class: "date" }, dayName(item.date)),
-    el("td", { class: "who" }, el("div", {}, chip(item.category), el("span", {}, item.merchant, item.pending ? el("small", {}, "Pending") : null))),
+    el("td", { class: "who" }, el("div", {}, chip(item.category), el("span", {}, el("span", { class: "name" }, item.merchant), item.from || item.to ? el("small", { class: "ends" }, ends(item).flatMap((end) => [el("span", {}, end), " "])) : null, item.pending ? el("small", {}, "Pending") : null))),
     el("td", { class: "what" }, el("button", { type: "button", class: "plain", onclick: () => pick(item), "aria-label": `${where}. Change category for ${item.merchant}` }, where), item.guessed ? el("small", {}, "AI guess") : null),
     el("td", { class: "account quiet" }, item.account),
     el("td", { class: `amount${item.amount < 0 && !moved ? " in" : ""}` }, item.amount < 0 ? `+${cents}` : cents, moved ? el("small", {}, "Not counted") : null));
@@ -1222,8 +1314,10 @@ async function activity(query) {
       filters.q ? null : months("activity", { month: data.month, previous: near(-1), next: isLatest ? null : near(1) }, kept),
       el("input", { type: "search", name: "q", placeholder: "Search every month", "aria-label": "Search every month", value: filters.q ?? "" }),
       choice("All accounts", "account", accounts.map((account) => [account.id, account.mask ? `${account.name} ${account.mask}` : account.name])),
-      choice("All spending groups", "group", categories.map((group) => [group.slug, group.name]))),
-    el("p", { class: "total-line" }, el("strong", {}, money(data.spent)), ` spent `, el("span", { class: "quiet" }, filters.q ? "on matching purchases" : `in ${monthName(data.month)}`)),
+      choice("All groups", "group", categories.map((group) => [group.slug, group.name]))),
+    // moves are never added up, because both halves of one are on the list
+    filters.group === "move" ? null : el("p", { class: "total-line" }, el("strong", {}, money(filters.group === "income" ? data.income : data.spent)), filters.group === "income" ? " came in " : " spent ",
+      el("span", { class: "quiet" }, filters.q ? "in what matches" : `in ${monthName(data.month)}`)),
     el("div", { class: "card" }, data.lines.length ? el("table", { class: "sheet lines" }, el("tbody", {}, data.lines.map(line))) : el("p", { class: "quiet" }, "No transactions match.")),
     el("p", { class: "buttons" },
       offset > 0 ? el("a", { href: link("activity", { ...filters, offset: Math.max(0, offset - 100) || "" }) }, "Newer") : null,
@@ -1233,9 +1327,19 @@ async function activity(query) {
 /** an icon for each kind of account. */
 const ACCOUNTS = { credit: "card", loan: "receipt", investment: "growth", depository: "wallet" };
 
+/** a cash account's type, which you can change. the bank's own word stays on offer. */
+function typePicker(account) {
+  const bank = account.subtype || "no type";
+  const box = el("select", { class: "type", "aria-label": `Type of ${accountName(account)}`, onchange: () => act(() => ask("/api/account/type", { account: account.id, type: box.value || null })) },
+    el("option", { value: "" }, `${bank[0].toUpperCase()}${bank.slice(1)} (default)`),
+    [["checking", "Checking"], ["savings", "Savings"]].filter(([value]) => value !== account.subtype || value === account.own_subtype).map(([value, name]) => el("option", { value }, name)));
+  box.value = account.own_subtype ?? "";
+  return box;
+}
+
 /** the accounts page. */
 async function accounts() {
-  const [data, ai, { loans }] = await Promise.all([ask("/api/accounts"), ask("/api/ai"), ask("/api/loans")]);
+  const [data, ai] = await Promise.all([ask("/api/accounts"), ask("/api/ai")]);
   synced(data.banks);
   const states = {
     ok: (bank) => bank.synced_at ? `Synced ${when(bank.synced_at)}` : "Loading for the first time",
@@ -1251,35 +1355,104 @@ async function accounts() {
         el("button", { type: "button", class: "plain", onclick: () => leave(bank) }, "Disconnect"))),
     el("table", { class: "sheet" }, el("tbody", {}, data.accounts.filter((account) => account.bank === bank.id).map((account) => {
       const owed = account.type === "credit" || account.type === "loan";
-      return el("tr", {}, el("th", { scope: "row" }, el("div", {}, icon(ACCOUNTS[account.type] ?? "wallet"), el("span", {}, `${account.name}${account.mask ? ` ${account.mask}` : ""}`, el("small", { class: "quiet" }, ` ${account.subtype}`)))),
+      return el("tr", {}, el("th", { scope: "row" }, el("div", {}, icon((account.own_subtype ?? account.subtype) === "savings" ? "piggy" : ACCOUNTS[account.type] ?? "wallet"),
+        el("span", {}, accountName(account), account.type === "depository" ? typePicker(account) : el("small", { class: "quiet" }, ` ${account.subtype}`)))),
         el("td", {}, account.balance === null ? "–" : `${money(account.balance)}${owed ? " owed" : ""}`));
     })))));
   return [el("div", { class: "bank-head bank" }, el("div", { class: "grow" }, el("h1", {}, "Accounts"),
     el("p", { class: "quiet" }, `${data.banks.length} bank connection${data.banks.length === 1 ? "" : "s"} used. Plaid's free plan allows 10 in total, and disconnecting doesn't give one back.`)),
-  el("div", { class: "buttons" }, el("a", { href: "/api/export.csv", class: "button", download: true }, icon("download"), "Download everything as CSV"), el("a", { class: "button-link", href: "/connect" }, icon("plus"), "Connect a bank"))), banks, loanCard(loans),
+  el("div", { class: "buttons" }, el("a", { href: "/api/export.csv", class: "button", download: true }, icon("download"), "Download everything as CSV"), el("a", { class: "button-link", href: "/connect" }, icon("plus"), "Connect a bank"))), banks,
   ai.model ? el("section", { class: "card" }, el("h2", {}, icon("sparkle"), "Local AI"), ai.error
     ? el("p", { class: "alert" }, `${ai.model} isn't working: ${ai.error}. Sprout tries again every 10 minutes, and everything else works without it.`)
     : el("p", { class: "quiet" }, `${ai.model} sorts merchants your bank couldn't, writes the monthly summary and reads your questions. It runs on your own network.`)) : null];
 }
 
+/** a loan's own name, or its place on the bill. */
+const loanName = (one, at) => one.name || `Loan ${at + 1}`;
+
+/** how payments were divided between the loans on a bill, in a list that folds open. */
+function splitList(loan) {
+  const { parts, splits } = loan;
+  if (parts.length < 2 || !splits.length) return null;
+  const isCounted = splits[0].counted;
+  return el("details", { class: "splits" }, el("summary", {}, isCounted ? "How each payment was split" : `How a ${money(splits[0].amount)} payment gets split`),
+    isCounted ? null : el("p", { class: "quiet" }, `Your last payment, on ${fullDay(splits[0].date)}, is already in the balances you entered. The next one will be split about like this.`),
+    splits.map(({ date, amount, shares }) => el("div", {},
+      isCounted ? el("p", { class: "what" }, el("span", {}, fullDay(date)), el("span", { class: "amount" }, money(amount))) : null,
+      el("ul", { class: "owing" }, shares.map(({ share, interest }, at) => el("li", {},
+        el("span", {}, loanName(parts[at], at), interest ? el("span", { class: "quiet" }, `, ${money(interest)} of it interest`) : null), el("span", { class: "amount" }, money(share))))))),
+    el("button", { type: "button", class: "plain", onclick: () => setLoan(loan) }, "Change the split"));
+}
+
+/** the loans page: the ones entered by hand, then any a bank reports. */
+async function loans() {
+  const [{ loans: list }, data] = await Promise.all([ask("/api/loans"), ask("/api/accounts")]);
+  synced(data.banks);
+  const open = new Map(data.banks.filter((bank) => bank.status !== "disconnected").map((bank) => [bank.id, bank.name]));
+  const reported = data.accounts.filter((account) => account.type === "loan" && open.has(account.bank));
+  const total = [...list, ...reported].reduce((sum, { balance }) => sum + (balance ?? 0), 0);
+  return [heading("Loans", el("button", { type: "button", class: "main", onclick: () => setLoan() }, "Add a loan")),
+    list.length + reported.length > 1 ? el("p", { class: "total-line" }, el("strong", {}, money(total)), " owed in all") : null,
+    list.length ? el("section", { class: "card" }, loanList(list))
+      : el("section", { class: "card" }, el("p", {}, "Add a loan here when its lender can't be connected, like MOHELA. Link the payments from your bank account, and they bring the balance down.")),
+    reported.length ? el("section", { class: "card" }, el("h2", {}, icon("bank"), "From your banks"),
+      el("table", { class: "sheet" }, el("tbody", {}, reported.map((account) => el("tr", {},
+        el("th", { scope: "row" }, accountName(account), el("small", { class: "quiet" }, ` ${open.get(account.bank)}`)),
+        el("td", {}, account.balance === null ? "–" : `${money(account.balance)} owed`)))))) : null];
+}
+
 /** loans entered by hand, each with how its balance came about. */
-function loanCard(loans) {
-  return el("section", { class: "card" },
-    el("div", { class: "bank-head" }, el("span", { class: "chip" }, icon("receipt")),
-      el("div", { class: "grow" }, el("h2", {}, "Loans you enter"), el("p", { class: "quiet" }, "For a lender that can't be connected, like MOHELA. Payments you link bring the balance down.")),
-      el("div", { class: "buttons" }, el("button", { type: "button", onclick: () => setLoan() }, "Add a loan"))),
-    loans.length ? el("ul", { class: "limits loans" }, loans.map((loan) => {
-      const { pays } = loan;
-      const parts = [`${money(loan.entered)} on ${fullDay(loan.as_of)}`, loan.paid ? `${money(loan.paid)} paid since` : null, loan.interest ? `about ${money(loan.interest)} interest added` : null];
-      const from = !pays ? "No payments linked"
-        : pays.closed ? `${accountName({ name: pays.account_name, mask: pays.mask })} is disconnected, so new payments won't show up`
-          : `Paid from ${accountName({ name: pays.account_name, mask: pays.mask })}${loan.last_paid ? `, last on ${fullDay(loan.last_paid)}` : ", none since that day"}`;
-      return el("li", {}, el("div", {},
-        el("div", { class: "what" }, el("span", {}, loan.name), el("span", { class: "amount" }, `${money(loan.balance)} owed`)),
-        el("small", { class: "quiet" }, parts.filter(Boolean).join(", ")),
-        el("div", { class: "what" }, el("small", { class: pays?.closed ? "alert" : "quiet" }, from),
-          el("button", { type: "button", class: "plain", onclick: () => setLoan(loan), "aria-label": `Change ${loan.name}` }, "Change"))));
-    })) : null);
+function loanList(list) {
+  return el("ul", { class: "limits loans" }, list.map((loan) => {
+    const { pays } = loan;
+    const parts = [`${money(loan.entered)} on ${fullDay(loan.as_of)}`, loan.paid ? `${money(loan.paid)} paid since` : null, loan.interest ? `about ${money(loan.interest)} interest added` : null];
+    const from = !pays ? "No payments linked"
+      : pays.closed ? `${accountName({ name: pays.account_name, mask: pays.mask })} is disconnected, so new payments won't show up`
+        : `Paid from ${accountName({ name: pays.account_name, mask: pays.mask })}${loan.splits[0]?.counted ? `, last on ${fullDay(loan.splits[0].date)}` : `, nothing new since ${fullDay(loan.as_of)}`}`;
+    return el("li", {}, el("div", {},
+      el("div", { class: "what" }, el("span", {}, loan.name), el("span", { class: "amount" }, `${money(loan.balance)} owed`)),
+      el("small", { class: "quiet" }, parts.filter(Boolean).join(", ")),
+      loan.parts.length > 1 ? el("ul", { class: "owing" }, loan.parts.map((one, at) => el("li", {},
+        el("span", {}, loanName(one, at), el("span", { class: "quiet" }, one.rate ? ` at ${one.rate / 1000}%` : " without interest")),
+        el("span", { class: "amount" }, money(one.balance))))) : null,
+      splitList(loan),
+      el("div", { class: "what" }, el("small", { class: pays?.closed ? "alert" : "quiet" }, from),
+        el("button", { type: "button", class: "plain", onclick: () => setLoan(loan), "aria-label": `Change ${loan.name}` }, "Change"))));
+  }));
+}
+
+/** the loans in the dialog as they are typed now. an empty balance reads as nothing owed. */
+function typedLoans() {
+  return [...document.querySelectorAll("#loan-parts .owed:not(.quiet)")].map((row) => {
+    const [name, balance, rate] = row.querySelectorAll("input");
+    return { name: name.value, balance: Math.round((balance.valueAsNumber || 0) * 100), rate: rate.value === "" ? null : Math.round(rate.valueAsNumber * 1000), due: row.dataset.due ? Number(row.dataset.due) : null };
+  });
+}
+
+/** adds a line for one loan to the dialog, and returns its first box. */
+function addPart({ name = "", entered, rate, due }) {
+  const list = document.getElementById("loan-parts");
+  const box = (label, props) => el("input", { "aria-label": label, autocomplete: "off", ...props });
+  const first = box("Name of this loan, optional", { type: "text", maxlength: 40 });
+  const owed = box("Balance in dollars", { type: "number", inputmode: "decimal", min: 0, max: 10000000, step: 0.01, required: true });
+  const yearly = box("Interest a year in percent, optional", { type: "number", inputmode: "decimal", min: 0, max: 100, step: 0.001 });
+  first.value = name;
+  owed.value = entered === undefined ? "" : entered / 100;
+  yearly.value = rate ? rate / 1000 : "";
+  // a bill has at least one loan, and at most 20
+  const check = () => {
+    const rows = [...list.querySelectorAll(".owed:not(.quiet)")];
+    rows.forEach((row, at) => {
+      row.querySelector("input").placeholder = `Loan ${at + 1}`;
+      row.querySelector("button").disabled = rows.length === 1;
+    });
+    document.getElementById("loan-more").disabled = rows.length >= 20;
+  };
+  const row = el("div", { class: "owed" }, first, owed, yearly, el("button", { type: "button", class: "plain", "aria-label": "Take this loan off", onclick: () => { row.remove(); check(); } }, "×"));
+  row.dataset.due = due ?? "";
+  list.append(row);
+  check();
+  return first;
 }
 
 /** adds a loan by hand, or changes one. */
@@ -1291,11 +1464,12 @@ async function setLoan(loan) {
   const part = (name) => document.getElementById(`loan-${name}`);
   part("title").textContent = loan ? loan.name : "New loan";
   part("name").value = loan?.name ?? "";
-  part("balance").value = loan ? loan.entered / 100 : "";
+  part("parts").replaceChildren(el("div", { class: "owed quiet", "aria-hidden": "true" }, ["Loan", "Balance, $", "Rate, %"].map((name) => el("span", {}, name))));
+  for (const one of loan?.parts ?? [{}]) addPart(one);
+  part("more").onclick = () => addPart({}).focus();
   part("day").max = today;
   part("day").value = loan?.as_of ?? today;
-  part("rate").value = loan?.rate ? loan.rate / 1000 : "";
-  part("detail").textContent = "Copy the total from your lender's site, and update it here now and then. In between, Sprout takes off later payments and adds simple interest, so it's an estimate.";
+  part("detail").textContent = "Copy the balances from your lender's site, and update them here now and then. In between, Sprout takes off later payments and adds simple interest, so it's an estimate.";
   part("remove").hidden = !loan;
   const same = (a, b) => a.account === b.account && a.payee === b.payee;
   // an old or disconnected one is no longer offered, but saving must not drop it
@@ -1305,14 +1479,58 @@ async function setLoan(loan) {
     el("optgroup", { label: `From ${accountName({ name: payer.account_name, mask: payer.mask })}` }, payees.filter((one) => one.account === payer.account).map((one) =>
       el("option", { value: payees.indexOf(one) }, `${one.name ?? one.payee}${one.date ? `, ${money(one.amount)} on ${dayName(one.date)}` : ""}`)))));
   part("pays").value = loan?.pays ? payees.findIndex((one) => same(one, loan.pays)) : "";
+  // redrawn as you type, so the split is there before you save
+  const rows = () => [...part("parts").querySelectorAll(".owed:not(.quiet)")];
+  const boxes = () => [...part("split").querySelectorAll("input")];
+  const note = el("p", { class: "quiet", "aria-live": "polite" });
+  const explain = (amount, isOwn) => {
+    const sum = boxes().reduce((all, box) => all + Math.round((box.valueAsNumber || 0) * 100), 0);
+    note.replaceChildren(!isOwn ? "An estimate, by what each loan owes. If your lender splits it another way, type its amounts here."
+      : sum === amount ? "Your own split. Payments of another size are divided the same way. "
+        : `These add up to ${money(sum)}, not ${money(amount)}. Fix them, or they're scaled to fit. `,
+    ...(isOwn ? [el("button", { type: "button", class: "plain", onclick: () => { for (const row of rows()) row.dataset.due = ""; preview(); } }, "Use the estimate")] : []));
+  };
+  const preview = () => {
+    const chosen = payees[part("pays").value];
+    const owed = typedLoans();
+    const total = owed.reduce((sum, one) => sum + one.balance, 0);
+    const box = part("split");
+    box.hidden = !chosen?.amount || owed.length < 2 || !total;
+    if (box.hidden) return;
+    const isOwn = owed.some((one) => one.due);
+    const weights = owed.map((one) => isOwn ? one.due ?? 0 : one.balance);
+    let [left, unmet] = [isOwn ? chosen.amount : Math.min(chosen.amount, total), weights.reduce((sum, weight) => sum + weight, 0)];
+    box.replaceChildren(el("summary", {}, `How ${money(chosen.amount)} gets split`), el("ul", { class: "owing" }, owed.map((one, at) => {
+      const share = unmet ? Math.floor((left * weights[at]) / unmet) : 0;
+      left -= share;
+      unmet -= weights[at];
+      const interest = Math.min(share, Math.round((one.balance * (one.rate ?? 0) * 30) / 36500000));
+      const typed = el("input", { type: "number", inputmode: "decimal", min: 0, max: 10000000, step: 0.01, "aria-label": `${loanName(one, at)} gets, in dollars` });
+      typed.value = (share / 100).toFixed(2);
+      return el("li", {}, el("span", {}, loanName(one, at), interest ? el("span", { class: "quiet" }, `, about ${money(interest)} interest`) : null), typed);
+    })), note);
+    explain(chosen.amount, isOwn);
+  };
+  loaner.querySelector("form").oninput = ({ target }) => {
+    if (!part("split").contains(target)) return preview();
+    // one typed share makes the whole split yours. drawing it again would pull the box away
+    boxes().forEach((box, at) => { rows()[at].dataset.due = Math.round((box.valueAsNumber || 0) * 100); });
+    explain(payees[part("pays").value].amount, true);
+  };
+  // taking a loan off changes the split too, and that isn't typing
+  part("parts").onclick = preview;
+  part("split").open = true;
+  preview();
   loaner.onclose = () => {
     if (loaner.returnValue === "remove") act(() => ask("/api/loan/remove", { id: loan.id }));
     if (loaner.returnValue !== "save") return;
     const chosen = payees[part("pays").value];
-    const rate = part("rate").valueAsNumber;
+    const typed = typedLoans();
+    const isOwn = typed.length > 1 && typed.some((one) => one.due);
+    const parts = typed.map((one) => ({ ...one, due: isOwn ? one.due ?? 0 : null }));
     act(() => ask("/api/loan", {
-      id: loan?.id ?? "", name: part("name").value, balance: Math.round(part("balance").valueAsNumber * 100), as_of: part("day").value,
-      rate: Number.isNaN(rate) ? null : Math.round(rate * 1000), pays: chosen ? { account: chosen.account, payee: chosen.payee } : null,
+      id: loan?.id ?? "", name: part("name").value, parts, as_of: part("day").value,
+      pays: chosen ? { account: chosen.account, payee: chosen.payee } : null,
     }));
   };
   loaner.returnValue = "";
@@ -1326,18 +1544,22 @@ function leave(bank) {
   }
 }
 
-/** lets you file a transaction. */
-function pick(item, alwaysOn = false) {
+/** lets you file a transaction, or several as the same thing. */
+function pick(item, alwaysOn = false, items = [item]) {
   const select = document.getElementById("picker-category");
   const always = document.getElementById("picker-always");
-  document.getElementById("picker-title").textContent = item.merchant;
-  document.getElementById("picker-detail").textContent = `${money(Math.abs(item.amount))} on ${dayName(item.date)}, ${item.account}`;
-  document.getElementById("picker-merchant").textContent = `Always do this for ${item.merchant}`;
+  const merchants = [...new Set(items.map(({ merchant }) => merchant))];
+  const isOne = items.length === 1;
+  document.getElementById("picker-title").textContent = isOne ? item.merchant : `${items.length} transactions`;
+  document.getElementById("picker-detail").textContent = isOne ? `${money(Math.abs(item.amount))} on ${dayName(item.date)}, ${item.from || item.to ? ends(item).join(" ").replace("From", "from") : item.account}`
+    : `${merchants.slice(0, 3).join(", ")}${merchants.length > 3 ? ` and ${merchants.length - 3} more` : ""}`;
+  document.getElementById("picker-merchant").textContent = `Always do this for ${merchants.length === 1 ? merchants[0] : `these ${merchants.length} merchants`}`;
   // nothing is preselected for a new choice, or a quick save would file it as rent
+  const isSaved = items.every(({ saves }) => saves);
   select.replaceChildren(el("option", { value: "", disabled: true }, "Pick one"),
-    ...categories.map((group) => el("optgroup", { label: group.name }, group.subs.map((sub) => el("option", { value: sub.slug }, sub.name)))),
-    el("optgroup", { label: "Nothing fits" }, el("option", { value: "new" }, "New category…")),
-    el("optgroup", { label: "Not spending" }, el("option", { value: "move" }, "Moved between my accounts"), el("option", { value: "income" }, "Income")));
+    ...categories.map((group) => el("optgroup", { label: group.slug === "move" ? `${group.name}, not counted` : group.name },
+      group.subs.map((sub) => el("option", { value: sub.slug }, sub.slug === "income" && isSaved ? SAVED_INCOME : sub.name)))),
+    el("optgroup", { label: "Nothing fits" }, el("option", { value: "new" }, "New category…")));
   select.value = item.category && item.category !== "uncategorized" ? item.category : "";
   always.checked = alwaysOn;
   const [fresh, name, group] = ["picker-new", "picker-name", "picker-group"].map((id) => document.getElementById(id));
@@ -1357,9 +1579,9 @@ function pick(item, alwaysOn = false) {
       let category = select.value;
       if (category === "new") {
         ({ slug: category } = await ask("/api/category/save", { name: name.value, group: group.value }));
-        categories = [];
+        categories = await ask("/api/categories");
       }
-      await ask("/api/category", { id: item.id, category, always: always.checked });
+      await fileAs(items.map(({ id }) => id), category, always.checked, merchants.length === 1 ? merchants[0] : "these merchants");
     });
   };
   picker.returnValue = "";
@@ -1383,11 +1605,91 @@ function synced(banks) {
   document.getElementById("synced").textContent = times.length ? `Synced ${when(Math.min(...times))}` : "";
 }
 
+/** lets you put the pages in your own order, kept on this device like the light or dark choice. */
+function arrange() {
+  const nav = document.querySelector("nav");
+  const items = () => [...nav.querySelectorAll("a")];
+  let [held, start, timer, isMoving] = [null, null, 0, false];
+  try {
+    const saved = JSON.parse(localStorage.getItem("pages")) ?? [];
+    // a page added since then isn't in the list, so it goes last
+    const place = (item) => saved.includes(item.hash) ? saved.indexOf(item.hash) : saved.length;
+    if (saved.length) nav.append(...items().sort((a, b) => place(a) - place(b)));
+  } catch {}
+  const save = () => {
+    try { localStorage.setItem("pages", JSON.stringify(items().map((item) => item.hash))); } catch {}
+  };
+  const lift = () => {
+    isMoving = true;
+    held.classList.add("held");
+  };
+  const drop = () => {
+    clearTimeout(timer);
+    if (isMoving) save();
+    // after the click that may follow. let go beside a link and there is none
+    setTimeout(() => { if (!held) isMoving = false; }, 50);
+    held?.classList.remove("held");
+    held = null;
+  };
+  nav.addEventListener("pointerdown", (event) => {
+    drop();
+    isMoving = false;
+    held = event.button === 0 ? event.target.closest("a") : null;
+    start = event;
+    // a finger has to rest first, because sliding it scrolls the bar on a phone
+    if (held && event.pointerType !== "mouse") timer = setTimeout(lift, 350);
+  });
+  document.addEventListener("pointermove", (event) => {
+    if (!held) return;
+    if (!isMoving) {
+      const isFar = Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) > 6;
+      if (isFar && event.pointerType === "mouse") lift();
+      else if (isFar) drop();
+      if (!isMoving) return;
+    }
+    const isRow = getComputedStyle(nav).gridAutoFlow === "column";
+    const at = isRow ? event.clientX : event.clientY;
+    const middle = (item) => {
+      const box = item.getBoundingClientRect();
+      return isRow ? box.left + box.width / 2 : box.top + box.height / 2;
+    };
+    // the others step around the held one. moving it instead would end a touch
+    while (held.nextElementSibling && at > middle(held.nextElementSibling)) nav.insertBefore(held.nextElementSibling, held);
+    while (held.previousElementSibling && at < middle(held.previousElementSibling)) nav.insertBefore(held.previousElementSibling, held.nextElementSibling);
+  });
+  document.addEventListener("pointerup", drop);
+  document.addEventListener("pointercancel", drop);
+  // letting go isn't a press
+  nav.addEventListener("click", (event) => {
+    if (isMoving) event.preventDefault();
+    isMoving = false;
+  });
+  nav.addEventListener("dragstart", (event) => event.preventDefault());
+  nav.addEventListener("contextmenu", (event) => { if (isMoving) event.preventDefault(); });
+  nav.addEventListener("touchmove", (event) => { if (isMoving) event.preventDefault(); }, { passive: false });
+  nav.addEventListener("keydown", (event) => {
+    const item = event.target.closest("a");
+    const isBack = event.key === "ArrowUp" || event.key === "ArrowLeft";
+    if (!item || !event.altKey || !(isBack || event.key === "ArrowDown" || event.key === "ArrowRight")) return;
+    // the browser would go back a page
+    event.preventDefault();
+    if (isBack) item.previousElementSibling?.before(item);
+    else item.nextElementSibling?.after(item);
+    item.focus();
+    save();
+  });
+  for (const item of items()) {
+    item.title = "Drag to move, or press Alt and an arrow key";
+    item.setAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
+  }
+}
+arrange();
+
 /** draws the page the address names. */
 async function show() {
   const mine = ++visit;
   const { page, query } = where();
-  const pages = { home, look, goals, worth, flow, budget, activity, accounts };
+  const pages = { home, look, goals, loans, worth, flow, budget, activity, accounts };
   const name = page in pages ? page : "home";
   for (const item of document.querySelectorAll("nav a")) {
     if (item.hash === `#${name}`) {

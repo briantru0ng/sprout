@@ -47,6 +47,8 @@ pub struct Account {
     pub subtype: String,
     pub balance: i64,
     pub kind: &'static str,
+    /// true for an account meant for saving
+    pub saves: bool,
 }
 
 /// sorts an account. some banks call a 457(b) a plain brokerage account, so its name counts too.
@@ -67,7 +69,8 @@ fn kind_of(kind: &str, subtype: &str, name: &str) -> &'static str {
 
 /// every account that counts toward net worth. the same ones as on the dashboard.
 pub fn accounts(db: &Db) -> Result<Vec<Account>, String> {
-    let sql = "SELECT a.id, a.name, a.mask, i.name, a.subtype, a.balance, a.type
+    let sql = "SELECT a.id, a.name, a.mask, i.name, a.subtype, a.balance, a.type,
+            COALESCE(a.own_subtype, a.subtype), a.id IN (SELECT id FROM savers)
         FROM accounts a JOIN items i ON i.id = a.item_id
         WHERE i.status <> 'disconnected' AND a.currency = 'USD' AND a.balance IS NOT NULL
             AND a.type IN ('depository', 'credit', 'loan', 'investment', 'other')
@@ -78,7 +81,8 @@ pub fn accounts(db: &Db) -> Result<Vec<Account>, String> {
         mask: row.text(2),
         bank: row.text(3),
         kind: kind_of(&row.text(6), &row.text(4), &row.text(1)),
-        subtype: row.text(4),
+        subtype: row.text(7),
+        saves: row.int(8) == 1,
         balance: row.int(5),
     });
     Ok(list.collect())

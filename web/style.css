@@ -22,8 +22,10 @@
   --fun: light-dark(#6a4ce2, #9887ef);
   --health: light-dark(#dc3c3e, #eb6263);
   --bills: light-dark(#d99400, #d28e05);
+  --transfers: light-dark(#a63fb0, #c266cc);
   --other: light-dark(#7c8a1c, #93a12e);
   color-scheme: light dark;
+  -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
   font: 15px/1.5 Inter, ui-sans-serif, "Avenir Next", "Segoe UI", Roboto, sans-serif;
 }
 /* set by the light and dark button. without it the device decides */
@@ -56,6 +58,7 @@ main:focus { outline: none; }
 .tint-fun { --tint: var(--fun); }
 .tint-health { --tint: var(--health); }
 .tint-bills { --tint: var(--bills); }
+.tint-transfers { --tint: var(--transfers); }
 .tint-other { --tint: var(--other); }
 .tint-income { --tint: var(--leaf); }
 .chip { display: inline-grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 50%; color: var(--tint, var(--soft)); background: color-mix(in srgb, var(--tint, var(--past)) 15%, var(--card)); }
@@ -79,6 +82,21 @@ main { max-width: 1240px; margin: 0 auto; padding: 24px 32px 64px; display: grid
 .card { background: var(--card); border: 1px solid var(--rule); border-radius: 14px; box-shadow: var(--shadow); padding: 20px; min-width: 0; }
 .narrow { width: min(460px, 100% - 32px); margin: 12vh auto 0; padding: 32px; display: grid; gap: 14px; background: var(--card); border: 1px solid var(--rule); border-radius: 18px; box-shadow: var(--shadow); }
 #code { width: 100%; font-size: 1.5rem; letter-spacing: 0.25em; font-variant-numeric: tabular-nums; }
+/* signing in. the panel is the same deep green in light and dark, so its drawing keeps its colours */
+.door { width: min(820px, 100% - 32px); margin: 14vh auto 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); overflow: hidden; background: var(--card); border: 1px solid var(--rule); border-radius: 20px; box-shadow: var(--shadow); }
+.door-side { display: flex; flex-direction: column; gap: 4px; padding: 36px 32px 0; color: #d5eadd; background: light-dark(#0b6b43, #124a32); }
+.door-side svg { display: block; width: 100%; margin-top: auto; padding: 40px 0 28px; }
+.door-name { color: #fff; font-size: 1.75rem; line-height: 1.25; font-weight: 700; letter-spacing: -0.02em; }
+.stem { fill: none; stroke: #d5eadd; stroke-width: 2.5; stroke-linecap: round; }
+.leaf { fill: #9be0b8; }
+.leaf.far { fill: #fff; }
+.door-main { display: grid; align-content: center; gap: 14px; padding: 44px 36px; }
+.door-main label { margin-top: 10px; font-weight: 550; }
+.door .code { width: 100%; padding: 10px 12px; text-align: center; font-size: 1.75rem; font-weight: 600; letter-spacing: 0.25em; font-variant-numeric: tabular-nums; }
+.door-main .main { width: 100%; min-height: 46px; }
+.door-main .alert:empty { display: none; }
+.door-note { display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; }
+.door-note .icon { margin-top: 1px; }
 pre { margin: 0; padding: 12px; background: var(--wash); border-radius: 8px; white-space: pre-wrap; }
 
 button, .button, select, input[type="search"], input[type="text"], input[type="number"], input[type="date"] {
@@ -95,6 +113,7 @@ button.main:hover, .button-link:hover { background: var(--green); filter: bright
 button.plain { border: 0; padding: 0; min-height: 0; text-align: left; color: var(--green); background: none; }
 button.plain:hover { text-decoration: underline; text-underline-offset: 3px; }
 .buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+input[type="search"] { -webkit-appearance: none; appearance: none; }
 input[type="checkbox"] { accent-color: var(--green); }
 
 .months { display: flex; align-items: center; background: var(--card); border: 1px solid var(--rule); border-radius: 10px; }
@@ -107,6 +126,7 @@ input[type="checkbox"] { accent-color: var(--green); }
 @media (min-width: 761px) {
   .banner { position: sticky; top: 0; z-index: 2; height: 30px; }
   .banner ~ .shell header { top: 30px; height: calc(100vh - 30px); }
+  .banner ~ .shell .together { top: 30px; }
 }
 
 /* headline figures */
@@ -126,6 +146,7 @@ input[type="checkbox"] { accent-color: var(--green); }
 .sheet th { text-align: left; font-weight: 400; }
 .sheet th > div, .who > div { display: flex; align-items: center; gap: 12px; }
 .sheet th .icon { color: var(--soft); }
+.sheet .type { display: block; max-width: 100%; margin-top: 4px; padding: 2px 8px; min-height: 32px; font-size: 0.875rem; }
 .sheet td, .sheet th { padding: 10px 0; border-top: 1px solid var(--rule); }
 .sheet tr:first-child > * { border-top: 0; }
 .sheet td:last-child, .amount { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -135,6 +156,10 @@ input[type="checkbox"] { accent-color: var(--green); }
 .lines td:last-child { padding-right: 0; font-weight: 600; }
 .lines td small, .look small { display: block; color: var(--soft); font-size: 0.8125rem; font-weight: 400; }
 .lines .who { font-weight: 550; }
+/* a long line breaks between the two accounts, not inside a name */
+.ends span { display: inline-block; }
+/* wide enough for its longest word, or "uncategorized" is cut in two */
+.lines .what { overflow-wrap: break-word; }
 .lines .date { width: 5.5em; color: var(--soft); white-space: nowrap; }
 .lines .moved .amount { color: var(--soft); font-weight: 400; }
 .lines tbody tr:hover { background: var(--wash); }
@@ -236,7 +261,18 @@ input[type="checkbox"] { accent-color: var(--green); }
 .strip { display: flex; gap: 2px; height: 14px; margin: 14px 0 8px; border-radius: 7px; overflow: hidden; }
 .strip span { flex: 0 1 0; min-width: 3px; background: var(--tint); }
 .goals .what small:first-child, .loans .what small:first-child { font-weight: 400; }
-.bank-head + .loans { margin-top: 12px; border-top: 1px solid var(--rule); }
+.limits .owing { list-style: none; margin: 2px 0; padding: 0 0 0 14px; border-left: 2px solid var(--rule); font-size: 0.875rem; }
+.limits .owing li { justify-content: space-between; padding: 3px 0; border: 0; }
+.card > .loans:first-child { margin-top: -12px; }
+.splits { font-size: 0.875rem; }
+.splits summary { cursor: pointer; padding: 4px 0; color: var(--green); font-weight: 550; }
+.splits p { margin: 4px 0; }
+.splits > div + div { margin-top: 10px; }
+.splits .owing { list-style: none; margin: 2px 0; padding: 0 0 0 14px; border-left: 2px solid var(--rule); }
+.splits .owing li { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; border: 0; }
+.splits .owing input { width: 104px; min-height: 32px; padding: 4px 8px; text-align: right; }
+.splits .owing:has(input) li { align-items: center; }
+.splits > button.plain { margin-top: 8px; font-size: 0.8125rem; }
 .card-head + .quiet { margin-top: 8px; }
 .bills small { display: block; font-size: 0.8125rem; }
 
@@ -248,6 +284,10 @@ button.more { display: flex; align-items: center; justify-content: space-between
 .more .icon { transition: transform 0.15s; }
 .more[aria-expanded="true"] .icon { transform: rotate(180deg); }
 .look .what { display: flex; justify-content: space-between; gap: 12px; font-weight: 550; }
+.look .what > input { flex: none; align-self: start; margin-top: 5px; }
+.look .what > input + span { flex: 1; min-width: 0; }
+/* stays in reach while you go down a long list */
+.together { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: -6px 0 4px; padding: 6px 0; background: var(--card); border-bottom: 1px solid var(--rule); }
 .look .guesses { list-style: none; margin: 0; padding: 0; }
 .look .guesses li { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; }
 .look .guesses button { text-align: right; flex: none; }
@@ -281,8 +321,15 @@ fieldset legend { padding: 0; }
 /* a long list of accounts scrolls, so the buttons stay in reach */
 #goal-accounts { display: grid; gap: 8px; max-height: 220px; overflow-y: auto; margin-top: 8px; padding: 2px; }
 #goal-accounts small { display: block; }
+#loan-parts { display: grid; gap: 8px; max-height: 230px; overflow-y: auto; margin: 8px 0; padding: 2px; }
+.owed { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.2fr) minmax(0, 0.8fr) 20px; gap: 6px; align-items: center; }
+.owed input { min-width: 0; padding-inline: 8px; }
+.owed.quiet { font-size: 0.8125rem; }
 .source { display: grid; gap: 6px; }
 .source > input { margin-left: 24px; min-width: 0; }
+/* a long press moves a page, so it mustn't select text or open the link's menu */
+nav a { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+nav .held { background: var(--card); color: var(--ink); box-shadow: 0 2px 10px rgb(8 24 15 / 25%); cursor: grabbing; }
 nav .count { margin-left: auto; }
 nav [aria-current] .count { background: var(--card); }
 .card > .look:first-child { margin-top: -14px; }
@@ -304,15 +351,33 @@ dialog .buttons { justify-content: flex-end; margin-top: 8px; }
   main { padding: 16px 16px 96px; gap: 16px; }
   #notice { padding-inline: 16px; }
   .narrow { margin-top: 8vh; padding: 24px; }
+  .door { width: 100%; margin-top: 3vh; grid-template-columns: minmax(0, 1fr); }
+  .door-side { display: grid; grid-template-columns: minmax(0, 1fr) 132px; column-gap: 12px; padding: 20px 20px 0; }
+  .door-side svg { grid-area: 1 / 2 / span 2; padding: 0 0 16px; align-self: end; }
+  .door-side p:not(.door-name) { padding-bottom: 20px; }
+  .door-main { padding: 24px 20px; }
   .card { padding: 16px; }
   .tiles { grid-template-columns: 1fr 1fr; gap: 12px; }
   .tiles .card { padding: 14px; }
   .figure { font-size: 1.2rem; }
+  /* safari zooms the page in when a field's text is under 16px, and stays there */
+  input:is([type], :not([type])), select, .sheet .type { font-size: 16px; }
+  .filters[role="search"] { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .filters[role="search"] > :not(select) { grid-column: 1 / -1; }
+  .filters[role="search"] .months { justify-content: space-between; }
+  .filters[role="search"] select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+  /* rows laid out as grids need plain blocks around them, or their width is up to the browser */
+  .lines, .lines tbody { display: block; }
   .lines .account { display: none; }
   .lines tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; border-top: 1px solid var(--rule); padding: 10px 0; }
   .lines tr:first-child { border-top: 0; }
   .lines td { border: 0; padding: 0; }
   .lines .who { grid-area: 1 / 1; }
+  .lines .who > div { align-items: flex-start; }
+  /* the first line of a name sits level with its icon and amount, however long the name is */
+  .lines .who > div > :last-child, .lines .amount { padding-top: 5px; }
+  /* the whole name is in the dialog that opens from the category */
+  .lines .name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   .lines .what { grid-area: 2 / 1; padding-left: 46px; font-size: 0.875rem; }
   .lines .amount { grid-area: 1 / 2; }
   .lines .date { grid-area: 2 / 2; width: auto; text-align: right; font-size: 0.875rem; }

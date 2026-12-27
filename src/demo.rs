@@ -483,9 +483,21 @@ pub fn prepare(app: &App) -> Result<(), String> {
     let loan = Loan {
         id: String::new(),
         name: "Student loans".to_string(),
-        balance: 1_840_000,
         as_of: month_start(today, -MONTHS),
-        rate: 5_500,
+        // one bill for four loans, the way student loans usually come
+        parts: [
+            (350_000, 4_530),
+            (450_000, 2_750),
+            (550_000, 5_500),
+            (490_000, 6_530),
+        ]
+        .map(|(balance, rate)| loans::Part {
+            name: String::new(),
+            balance,
+            rate,
+            due: None,
+        })
+        .to_vec(),
         pays: Some(("demo-checking".to_string(), LENDER.to_lowercase())),
     };
     loans::save(&db, &loan, today)?;

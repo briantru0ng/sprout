@@ -7,7 +7,7 @@ asks for a code from microsoft authenticator on top of the tailscale login.
 - `src/totp.rs`: the codes themselves
 - `src/session.rs`: signing in, sessions, waiting after wrong codes, `enroll` and `unlock`
 - `src/api.rs`: `enter` signs in, `private` checks the session, `set_cookie`
-- `web/app.js`: `lock` clears the screen and asks for a code
+- `web/app.js`: `lock` clears the screen and asks for a code, inside `door`
 - `tests/authenticator.py`, `tests/test_auth.py`: coverage
 
 ## Behavior

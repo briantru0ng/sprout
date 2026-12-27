@@ -1,7 +1,7 @@
 //! the categories you add yourself. each sits inside one of the groups, so every total,
 //! limit and colour works for it without knowing it exists.
 
-use crate::categories::{GROUPS, INCOME, MOVE, UNCATEGORIZED, is_known, label};
+use crate::categories::{GROUPS, NOT_SPENDING, UNCATEGORIZED, is_known, label};
 use crate::store::match_transfers;
 use crate::sqlite::Db;
 
@@ -68,13 +68,21 @@ impl Names {
     /// true when a group already has something by this name, other than `except` itself.
     pub fn is_taken(&self, group: &str, name: &str, except: Option<i64>) -> bool {
         let same = |other: &str| other.to_lowercase() == name.to_lowercase();
-        let built_in = GROUPS.iter().filter(|known| known.slug == group);
-        built_in.flat_map(|g| g.subs).any(|(_, other)| same(other))
+        let built_in = GROUPS.iter().map(|known| (known.slug, known.subs));
+        let built_in = built_in.chain(NOT_SPENDING.iter().map(|(slug, _, subs)| (*slug, *subs)));
+        let mut inside = built_in.filter(|(slug, _)| *slug == group);
+        inside.any(|(_, subs)| subs.iter().any(|(_, other)| same(other)))
             || self
                 .0
                 .iter()
                 .any(|own| own.group == group && Some(own.id) != except && same(&own.name))
     }
+}
+
+/// true for a group you can add to, spending or not.
+pub fn is_group(slug: &str) -> bool {
+    GROUPS.iter().any(|known| known.slug == slug)
+        || NOT_SPENDING.iter().any(|(known, _, _)| *known == slug)
 }
 
 /// an added category is stored by number, so it can be renamed without touching a purchase.
@@ -114,5 +122,5 @@ pub fn remove(db: &Db, own: &Own) -> Result<(), String> {
 
 /// true for a category you may file something under.
 pub fn is_choice(names: &Names, slug: &str) -> bool {
-    slug != UNCATEGORIZED && ([MOVE, INCOME].contains(&slug) || names.is_known(slug))
+    slug != UNCATEGORIZED && names.is_known(slug)
 }

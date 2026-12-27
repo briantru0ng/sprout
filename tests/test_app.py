@@ -183,8 +183,8 @@ def test_card_payment_counts_once(app: App) -> None:
     assert (home["cash"], home["owed"], home["net_worth"]) == (500010, 60055, 439955)
     assert home["review"] == []
     lines = {line["id"]: line for line in app.get("/api/activity")["lines"]}
-    assert (lines["pay-out"]["kind"], lines["pay-out"]["other_account"]) == ("move", "Visa")
-    assert lines["pay-in"]["other_account"] == "Checking"
+    assert (lines["pay-out"]["kind"], lines["pay-out"]["to"]["name"]) == ("move", "Visa")
+    assert lines["pay-in"]["from"]["name"] == "Checking"
 
 
 def test_same_amount_from_two_accounts_asks(app: App) -> None:
@@ -194,7 +194,7 @@ def test_same_amount_from_two_accounts_asks(app: App) -> None:
     app.plaid.add("visabank", added=[tx("c", "visa", -500, 0, "Payment", kind)])
     both(app)
     [item] = app.get("/api/home")["review"]
-    assert (item["type"], item["from"], item["to"]) == ("transfer", "Savings", "Visa")
+    assert (item["type"], item["from"]["name"], item["to"]["name"]) == ("transfer", "Savings", "Visa")
     pair = {"out_id": item["out_id"], "in_id": item["in_id"]}
     app.post("/api/transfer", {**pair, "same": False})
     app.post("/api/sync", {})
@@ -239,13 +239,13 @@ def test_rules_and_own_choices(app: App) -> None:
         tx("m1", "visa", 10, 0, "Microcenter", "GENERAL_MERCHANDISE_ELECTRONICS"),
         tx("m2", "visa", 20, 0, "Microcenter", "GENERAL_MERCHANDISE_ELECTRONICS")])
     app.connect("visabank", ["3333"])
-    app.post("/api/category", {"id": "m2", "category": "shopping.gifts"})
-    app.post("/api/category", {"id": "m1", "category": "shopping.homelab", "always": True})
+    app.post("/api/category", {"ids": ["m2"], "category": "shopping.gifts"})
+    app.post("/api/category", {"ids": ["m1"], "category": "shopping.homelab", "always": True})
     app.plaid.add("visabank", added=[tx("m3", "visa", 30, 0, "Microcenter", "GENERAL_MERCHANDISE_ELECTRONICS")])
     app.post("/api/sync", {})
     assert [row[2] for row in recent(app)] == ["shopping.homelab", "shopping.gifts", "shopping.homelab"]
-    app.post("/api/category", {"id": "m1", "category": "nope.nope"}, expect=400)
-    app.post("/api/category", {"id": "gone", "category": "food.out"}, expect=404)
+    app.post("/api/category", {"ids": ["m1"], "category": "nope.nope"}, expect=400)
+    app.post("/api/category", {"ids": ["gone"], "category": "food.out"}, expect=404)
 
 
 def test_calling_a_match_spending_undoes_it(app: App) -> None:
@@ -254,7 +254,7 @@ def test_calling_a_match_spending_undoes_it(app: App) -> None:
     app.plaid.add("visabank", added=[tx("i", "visa", -50, 0, "Y", "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT")])
     both(app)
     assert app.get("/api/home")["spent"] == 0
-    app.post("/api/category", {"id": "o", "category": "food.out"})
+    app.post("/api/category", {"ids": ["o"], "category": "food.out"})
     app.post("/api/sync", {})
     assert app.get("/api/home")["spent"] == 5000
 
@@ -263,7 +263,7 @@ def test_pending_settles_without_doubling(app: App) -> None:
     """a settled purchase replaces its pending version and keeps your category."""
     app.plaid.add("visabank", added=[tx("p", "visa", 20, 0, "Diner", "FOOD_AND_DRINK_RESTAURANT", pending=True)])
     app.connect("visabank", ["3333"])
-    app.post("/api/category", {"id": "p", "category": "fun.out"})
+    app.post("/api/category", {"ids": ["p"], "category": "fun.out"})
     app.plaid.add("visabank", removed=["p"], added=[
         tx("q", "visa", 24, 0, "Diner", "FOOD_AND_DRINK_RESTAURANT", pending_transaction_id="p")])
     app.post("/api/sync", {})

@@ -91,19 +91,21 @@ def test_months_and_years(app: App) -> None:
     app.plaid.add("checkingbank", added=[
         tx("old", "chk", 100, ago(start), "Grocer", FOOD),
         tx("later", "chk", 70, ago(TODAY) + 364, "Grocer", FOOD),
-        tx("now", "chk", 30, 0, "Grocer", FOOD), tx("pay", "chk", -200, 0, "Employer", "INCOME_SALARY"),
+        tx("now", "chk", 30, 0, "Grocer", FOOD), tx("odd", "chk", 7, 0, "Mystery", "OTHER_OTHER"), tx("pay", "chk", -200, 0, "Employer", "INCOME_SALARY"),
         tx("out", "chk", 500, 0, "To savings", "TRANSFER_OUT_ACCOUNT_TRANSFER"),
         tx("in", "sav", -500, 0, "From checking", "TRANSFER_IN_ACCOUNT_TRANSFER")])
     app.connect("checkingbank", ["1111", "2222"])
     trends = app.get("/api/trends")
     assert len(trends["months"]) == 12
     latest = trends["months"][-1]
-    assert (latest["month"], latest["income"], latest["spent"]) == (f"{TODAY:%Y-%m}", 20000, 3000)
+    assert (latest["month"], latest["income"], latest["spent"]) == (f"{TODAY:%Y-%m}", 20000, 3700)
+    assert latest["groups"] == [{"slug": "food", "name": "Food", "total": 3000}, {"slug": "uncategorized", "name": "Uncategorized", "total": 700}]
+    assert all(sum(part["total"] for part in month["groups"]) == month["spent"] for month in trends["months"])
     years = trends["years"]
     assert years["year"] == TODAY.year
     # 364 days ago is one or two days past the same date last year, unless that is already this year
     late = date.fromordinal(TODAY.toordinal() - 364)
-    this_year = 3000 + (7000 if late.year == TODAY.year else 0)
+    this_year = 3700 + (7000 if late.year == TODAY.year else 0)
     assert (years["before"], years["now"]) == (10000, this_year)
 
 

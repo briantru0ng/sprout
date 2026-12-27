@@ -212,7 +212,7 @@ Some lenders can't be connected. Federal student loan servicers like MOHELA usua
 
 - **Limits:** on the Budget page, press "Add a limit" and pick a whole group, like Food, or one category, like Coffee. Groups without a limit are folded away below. Press an icon to change it. Sprout warns you when you're heading past it, and the dashboard says when you're over.
 - **Bills:** anything charged three times about a month apart is listed with its next date, and marked if it doesn't arrive.
-- **Trends:** the Cash flow page compares the last 12 months. Once there's enough history, it also compares this year with the same dates last year.
+- **Trends:** the Cash flow page compares the last 3, 6 or 12 months, with spending in the colors of its groups. Once there's enough history, it also compares this year with the same dates last year.
 
 ## Beyond income
 

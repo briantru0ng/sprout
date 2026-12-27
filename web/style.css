@@ -223,6 +223,7 @@ input[type="checkbox"] { accent-color: var(--green); }
 .key { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 8px; }
 .key span::before { content: ""; display: inline-block; width: 16px; height: 0; border-top: 3px solid var(--leaf); vertical-align: middle; margin-right: 6px; }
 .key .past::before { border-color: var(--past); }
+.key [class^="tint-"]::before { border-color: var(--tint, var(--past)); }
 .key .other-1::before { border-top: 3px dashed var(--past); }
 .key .other-2::before { border-top: 3px dotted var(--past); }
 .key .other-3::before { border-top: 3px double var(--past); }
@@ -241,7 +242,8 @@ input[type="checkbox"] { accent-color: var(--green); }
 .groups li { display: flex; justify-content: space-between; padding: 3px 0; color: var(--soft); }
 
 .chart .came { fill: var(--leaf); }
-.chart .went { fill: var(--past); }
+.chart .went { fill: var(--tint, var(--past)); }
+.tip .dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--tint, var(--past)); }
 .chart .slot { fill: transparent; }
 .chart .pair:hover .slot { fill: var(--wash); }
 .figures { margin: 12px 0; }

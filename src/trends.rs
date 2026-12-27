@@ -11,29 +11,55 @@ const MONTHS: i64 = 12;
 /// history starting this many days into a month or year still counts as all of it
 const SLACK: Day = 6;
 
-/// income and spending for each of the last months, oldest first.
+/// what one month added up to.
+#[derive(Default)]
+struct Month {
+    income: i64,
+    spent: i64,
+    groups: HashMap<String, i64>,
+}
+
+/// income, and spending by group, for each of the last months, oldest first.
 fn months(db: &Db, oldest: Day, today: Day) -> Result<Vec<Json>, String> {
-    let sql = "SELECT day, kind, SUM(amount) FROM ledger
-        WHERE kind IN ('spend', 'income') AND day >= ? GROUP BY day, kind";
-    let mut totals: HashMap<Day, (i64, i64)> = HashMap::new();
+    // a category starts with its group, up to the first dot
+    let sql = "SELECT day, kind, SUM(amount), SUBSTR(category, 1, INSTR(category || '.', '.') - 1)
+        FROM ledger WHERE kind IN ('spend', 'income') AND day >= ? GROUP BY day, kind, 4";
+    let mut totals: HashMap<Day, Month> = HashMap::new();
     for row in db.rows(sql, &[month_start(today, 1 - MONTHS).into()])? {
-        let (income, spent) = totals.entry(month_start(row.int(0), 0)).or_default();
+        let month = totals.entry(month_start(row.int(0), 0)).or_default();
         if row.text(1) == "income" {
             // money in is stored negative
-            *income -= row.int(2);
+            month.income -= row.int(2);
         } else {
-            *spent += row.int(2);
+            month.spent += row.int(2);
+            *month.groups.entry(row.text(3)).or_default() += row.int(2);
         }
     }
+    let names = Names::load(db)?;
+    let known: HashMap<&str, &str> = names.spending().into_iter().collect();
+    let none = Month::default();
     let starts = (0..MONTHS).rev().map(|back| month_start(today, -back));
     let seen = starts.filter(|from| month_start(*from, 1) > oldest);
     let list = seen.map(|from| {
-        let (income, spent) = totals.get(&from).copied().unwrap_or_default();
+        let month = totals.get(&from).unwrap_or(&none);
+        // every group, so they add up to the total. what nobody has filed is one too
+        let mut parts: Vec<(&String, &i64)> = month.groups.iter().collect();
+        parts.sort();
+        let groups = parts.into_iter().filter(|(_, total)| **total != 0);
+        let groups = groups.map(|(slug, total)| {
+            let name = known.get(slug.as_str()).copied().unwrap_or("Uncategorized");
+            obj([
+                ("slug", slug.as_str().into()),
+                ("name", name.into()),
+                ("total", (*total).into()),
+            ])
+        });
         let is_part = oldest > from + SLACK || month_start(from, 1) > today + 1;
         obj([
             ("month", format(from)[..7].into()),
-            ("income", income.into()),
-            ("spent", spent.into()),
+            ("income", month.income.into()),
+            ("spent", month.spent.into()),
+            ("groups", groups.collect::<Vec<Json>>().into()),
             ("part", is_part.into()),
         ])
     });

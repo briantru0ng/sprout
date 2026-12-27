@@ -776,10 +776,37 @@ function savings(data) {
 /** the share of income that wasn't spent. */
 const rate = (income, spent) => income > 0 ? `${(((income - spent) / income) * 100).toFixed(1)}%` : "–";
 
+/** how many months the month by month card goes back. kept while you move between pages. */
+let historyMonths = 12;
+
+/** every group spent on in these months, in the ring's order. yours come after the built-in ones. */
+function groupsIn(list) {
+  const names = new Map(list.flatMap((month) => month.groups.map(({ slug, name }) => [slug, name])));
+  const spot = (slug) => RING.includes(slug) ? RING.indexOf(slug) : RING.length;
+  return [...names].sort(([a], [b]) => spot(a) - spot(b)).map(([slug, name]) => ({ slug, name }));
+}
+
 /** income beside spending for each month, as a picture and as figures. */
-function history(list) {
+function history(all) {
+  if (all.every((month) => month.part)) return null;
+  const body = el("div");
+  const draw = () => {
+    const isOpen = Boolean(body.querySelector("details")?.open);
+    body.replaceChildren(...monthly(all.slice(-historyMonths), isOpen));
+    for (const [size, button] of buttons) button.setAttribute("aria-pressed", String(size === historyMonths));
+  };
+  const buttons = [[3, "3 months"], [6, "6 months"], [12, "1 year"]].map(([size, words]) =>
+    [size, el("button", { type: "button", onclick: () => { historyMonths = size; draw(); } }, words)]);
+  draw();
+  return el("section", { class: "card" }, el("div", { class: "card-head" }, el("h2", {}, icon("growth"), "Month by month"),
+    // three months or fewer look the same whatever you press
+    all.length > 3 ? switcher("How far back", buttons.map(([, button]) => button)) : null), body);
+}
+
+/** what the month by month card shows for some months. */
+function monthly(list, isOpen) {
   const full = list.filter((month) => !month.part);
-  if (!full.length) return null;
+  const groups = groupsIn(list);
   const box = el("div", { class: "chart" });
   let drawn = 0;
   new ResizeObserver(([entry]) => {
@@ -789,44 +816,70 @@ function history(list) {
     drawHistory(box, list, width);
   }).observe(box);
   const sum = (key) => full.reduce((total, month) => total + month[key], 0);
-  const cells = (month) => [money(month.income), money(month.spent), money(month.income - month.spent), rate(month.income, month.spent)].map((text) => el("td", {}, text));
-  return el("section", { class: "card" }, el("h2", {}, icon("growth"), "Month by month"), box,
-    el("div", { class: "key quiet" }, el("span", {}, "Came in"), el("span", { class: "past" }, "Spent")),
-    el("details", { class: "figures" }, el("summary", {}, "Show the figures"), el("div", { class: "wide" }, el("table", { class: "sheet columns" },
-      el("thead", {}, el("tr", {}, ["Month", "Came in", "Spent", "Left over", "Saved"].map((name) => el("th", { scope: "col" }, name)))),
+  const spentOn = (month, slug) => money(month.groups.find((group) => group.slug === slug)?.total ?? 0);
+  const cells = (month) => [money(month.income), money(month.spent), money(month.income - month.spent), rate(month.income, month.spent),
+    ...groups.map(({ slug }) => spentOn(month, slug))].map((text) => el("td", {}, text));
+  return [box,
+    el("div", { class: "key quiet" }, el("span", {}, "Came in"), groups.map(({ slug, name }) => el("span", { class: tint(slug) }, name))),
+    el("details", { class: "figures", open: isOpen }, el("summary", {}, "Show the figures"), el("div", { class: "wide" }, el("table", { class: "sheet columns" },
+      el("thead", {}, el("tr", {}, ["Month", "Came in", "Spent", "Left over", "Saved", ...groups.map(({ name }) => name)].map((name) => el("th", { scope: "col" }, name)))),
       el("tbody", {}, list.toReversed().map((month) => el("tr", {},
         el("th", { scope: "row" }, el("a", { href: link("flow", { month: month.month }) }, monthName(month.month)), month.part ? el("small", { class: "quiet" }, " part of the month") : null), cells(month))))))),
-    el("p", {}, `Over ${full.length === 1 ? "the one full month" : `${full.length} full months`} here, ${rate(sum("income"), sum("spent"))} of income was left over.`));
+    full.length ? el("p", {}, `Over ${full.length === 1 ? "the one full month" : `${full.length} full months`} here, ${rate(sum("income"), sum("spent"))} of income was left over.`) : ""];
 }
 
-/** draws a pair of columns for each month. */
+/** how many groups the readout names before it adds up the rest. */
+const NAMED = 5;
+
+/** draws a pair of columns for each month: what came in, and what was spent in the colours of its groups. */
 function drawHistory(box, list, width) {
   const [height, left, base] = [200, 56, 176];
   const top = roundUp(Math.max(...list.flatMap((month) => [month.income, month.spent])));
   const y = (cents) => base - (Math.max(cents, 0) / top) * (base - 12);
   const slot = (width - left) / list.length;
-  const bar = Math.min(20, (slot - 8) / 2);
+  const bar = Math.min(48, 240 / list.length, (slot - 8) / 2);
+  const order = groupsIn(list).map(({ slug }) => slug);
   const tip = el("div", { class: "tip", hidden: true });
-  /** a column with a rounded top, standing on the base line. */
-  const column = (x, cents, kind) => {
-    const high = base - y(cents);
-    const round = Math.min(4, high, bar / 2);
-    return svg("path", { class: kind, d: `M${x} ${base}v${round - high}q0 ${-round} ${round} ${-round}h${bar - 2 * round}q${round} 0 ${round} ${round}v${high - round}z` });
+  /** a block with a rounded top, or a flat one when another stands on it. */
+  const block = (x, foot, high, kind, isTop) => {
+    const round = isTop ? Math.min(4, high, bar / 2) : 0;
+    return svg("path", { class: kind, d: `M${x} ${foot}v${round - high}q0 ${-round} ${round} ${-round}h${bar - 2 * round}q${round} 0 ${round} ${round}v${high - round}z` });
+  };
+  /** a month's spending, cut by group. */
+  const stack = (x, month) => {
+    // a group with net refunds has no height, so the others shrink a little to end at what was really spent
+    const parts = month.groups.filter(({ total }) => total > 0).sort((a, b) => order.indexOf(a.slug) - order.indexOf(b.slug));
+    const all = parts.reduce((sum, { total }) => sum + total, 0);
+    let foot = base;
+    return parts.map(({ slug, total }, at) => {
+      const high = (base - y(month.spent)) * (total / all);
+      const isTop = at === parts.length - 1;
+      // a hairline between neighbours, unless the block is too thin to spare it
+      const piece = block(x, foot, high - (isTop || high < 3 ? 0 : 1), `went ${tint(slug)}`, isTop);
+      foot -= high;
+      return piece;
+    });
   };
   const months = list.map((month, at) => {
     const middle = left + slot * (at + 0.5);
     const show = () => {
-      tip.textContent = `${monthName(month.month)}${month.part ? " (part)" : ""}: ${dollars(month.income)} in, ${dollars(month.spent)} spent`;
+      const biggest = month.groups.toSorted((a, b) => b.total - a.total);
+      const rest = biggest.slice(NAMED).reduce((sum, { total }) => sum + total, 0);
+      tip.replaceChildren(el("div", {}, `${monthName(month.month)}${month.part ? " (part)" : ""}: ${dollars(month.income)} in, ${dollars(month.spent)} spent`),
+        ...biggest.slice(0, NAMED).map(({ slug, name, total }) => el("div", { class: tint(slug) }, el("span", { class: "dot" }), `${name} ${dollars(total)}`)),
+        biggest.length > NAMED ? el("div", {}, `Everything else ${dollars(rest)}`) : "");
       tip.hidden = false;
-      tip.style.left = `${Math.min(Math.max(0, middle - tip.offsetWidth / 2), Math.max(0, width - tip.offsetWidth))}px`;
+      // beside the columns, so it doesn't cover the ones it's about
+      const side = at < list.length / 2 ? middle + bar + 8 : middle - bar - 8 - tip.offsetWidth;
+      tip.style.left = `${Math.min(Math.max(0, side), Math.max(0, width - tip.offsetWidth))}px`;
     };
     // the whole slot answers, so a short column is as easy to hit as a tall one
     return svg("g", { class: "pair", onpointerenter: show, onpointerdown: show, onpointerleave: () => { tip.hidden = true; } },
       svg("rect", { class: "slot", x: middle - slot / 2, y: 0, width: slot, height: base }),
-      column(middle - bar - 1, month.income, "came"), column(middle + 1, month.spent, "went"),
+      block(middle - bar - 1, base, base - y(month.income), "came", true), ...stack(middle + 1, month),
       svg("text", { x: middle, y: height - 4, "text-anchor": "middle" }, toDate(month.month).toLocaleDateString("en-US", { month: slot < 30 ? "narrow" : "short" })));
   });
-  const label = `Money in and out for ${list.length} months. The figures below have every amount.`;
+  const label = `Money in, and money out by group, for ${list.length} months. The figures below have every amount.`;
   box.replaceChildren(svg("svg", { width, height, role: "img", "aria-label": label },
     ...[0, top / 2, top].flatMap((tick) => [
       svg("line", { class: "grid", x1: left, x2: width, y1: y(tick), y2: y(tick) }),

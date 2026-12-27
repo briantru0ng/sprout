@@ -202,6 +202,8 @@ fn route(app: &Arc<App>, request: &Request) -> Response {
         ("GET", "/connect") => page(&app.config, include_str!("../web/connect.html")),
         ("GET", "/app.js") => Response::new(200, SCRIPT, include_str!("../web/app.js")),
         ("GET", "/icons.js") => Response::new(200, SCRIPT, include_str!("../web/icons.js")),
+        ("GET", "/dom.js") => Response::new(200, SCRIPT, include_str!("../web/dom.js")),
+        ("GET", "/layout.js") => Response::new(200, SCRIPT, include_str!("../web/layout.js")),
         ("GET", "/theme.js") => Response::new(200, SCRIPT, include_str!("../web/theme.js")),
         ("GET", "/connect.js") => Response::new(200, SCRIPT, include_str!("../web/connect.js")),
         ("GET", "/style.css") => Response::new(

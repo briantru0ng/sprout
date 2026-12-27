@@ -1,6 +1,8 @@
 // the pages. everything from a bank is added as text, never as html.
 
 import { chip, icon, tint } from "./icons.js";
+import { board, card, editLayout } from "./layout.js";
+import { el, setProps, svg } from "./dom.js";
 
 const main = document.getElementById("main");
 const notice = document.getElementById("notice");
@@ -17,30 +19,6 @@ let visit = 0;
 // just past the hour after which the server ends an idle session
 const IDLE = 61 * 60 * 1000;
 let idle;
-
-/** makes an element. props set attributes, or listeners when they start with "on". */
-function el(tag, props = {}, ...children) {
-  const node = document.createElement(tag);
-  setProps(node, props);
-  node.append(...children.flat(Infinity).filter((child) => child !== null && child !== undefined));
-  return node;
-}
-
-/** makes an svg element. */
-function svg(tag, props = {}, ...children) {
-  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  setProps(node, props);
-  node.append(...children);
-  return node;
-}
-
-/** applies attributes and listeners. */
-function setProps(node, props) {
-  for (const [name, value] of Object.entries(props)) {
-    if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
-    else if (value !== null && value !== undefined && value !== false) node.setAttribute(name, value === true ? "" : value);
-  }
-}
 
 /** cents as dollars and cents. */
 const money = (cents) => exact.format(cents / 100);
@@ -534,7 +512,7 @@ async function goals() {
   if (!data.goals.length) {
     return [heading("Goals", add), el("section", { class: "card" }, el("p", {}, "Say what you're saving for and how much of an account belongs to it. One savings account can be split between as many goals as you like."))];
   }
-  return [heading("Goals", add), goalCards(data)];
+  return [heading("Goals", add, editLayout()), board("goals", goalCards(data))];
 }
 
 /** a card for each account that holds goals. goals in several accounts share one card, so none shows twice. */
@@ -542,17 +520,17 @@ function goalCards(data) {
   const inOne = (account) => data.goals.filter((goal) => goal.parts.length === 1 && goal.parts[0].account === account.id);
   const spread = data.goals.filter((goal) => goal.parts.length > 1);
   const lost = data.goals.filter((goal) => !goal.parts.length);
-  const card = (picture, title, amount, detail, ...inside) => el("section", { class: "card" },
+  const box = (id, picture, title, amount, detail, ...inside) => card(id, title, 12, el("section", { class: "card" },
     el("div", { class: "card-head" }, el("h2", {}, icon(picture), title), amount === null ? null : el("strong", { class: "amount" }, money(amount))),
-    detail ? el("p", { class: "quiet" }, detail) : null, inside);
+    detail ? el("p", { class: "quiet" }, detail) : null, inside));
   const list = (goals) => el("ul", { class: "limits goals" }, goals.map((goal) => goalRow(data, goal)));
   return [
-    ...data.accounts.filter((account) => inOne(account).length).map((account) => card("wallet", place(account.name, account.mask), account.balance, `At ${account.bank}`,
+    ...data.accounts.filter((account) => inOne(account).length).map((account) => box(account.id, "wallet", place(account.name, account.mask), account.balance, `At ${account.bank}`,
       division(data, account),
       account.left < 0 ? el("p", { class: "alert" }, `Your goals have ${money(-account.left)} more than this account holds. Lower one of them.`) : null,
       list(inOne(account)))),
-    spread.length ? card("bank", "Across several accounts", null, null, list(spread)) : null,
-    lost.length ? card("alert", "No connected account", null, "The bank behind these is disconnected. Press Change to pick another account.", list(lost)) : null,
+    spread.length ? box("spread", "bank", "Across several accounts", null, null, list(spread)) : null,
+    lost.length ? box("lost", "alert", "No connected account", null, "The bank behind these is disconnected. Press Change to pick another account.", list(lost)) : null,
   ];
 }
 
@@ -642,7 +620,9 @@ function setGoal(data, goal) {
 
 /** headline figures, each in its own card. */
 function tiles(list) {
-  return el("dl", { class: "tiles" }, list.map(([picture, name, value, note, kind]) => el("div", { class: `card ${kind ?? ""}` },
+  // a name with a date in it would be a new card every day
+  const id = (name) => `figure:${name.replace(/ since .*/, "")}`;
+  return el("dl", { class: "tiles" }, list.map(([picture, name, value, note, kind]) => el("div", { class: `card ${kind ?? ""}`, "data-card": id(name), "data-name": name },
     el("dt", {}, icon(picture), name), el("dd", { class: "figure" }, value), note ? el("dd", { class: "quiet" }, note) : null)));
 }
 
@@ -665,18 +645,17 @@ async function home(query) {
   const change = data.net_worth_before === null ? "Change shows after a full month"
     : `${dollars(Math.abs(data.net_worth - data.net_worth_before))} ${data.net_worth < data.net_worth_before ? "down" : "up"} since the month began`;
   const saved = data.income - data.spent;
-  return [heading("Dashboard", months("home", data)), stillLoading(data),
-    tiles([
+  return [heading("Dashboard", months("home", data), editLayout()), stillLoading(data), board("home",
+    card("figures", "Figures", 12, tiles([
       ["growth", "Net worth", money(data.net_worth), change],
       ["wallet", "Cash after cards", money(data.cash - data.owed), "In the bank, less what cards are owed"],
       ["moneyin", "Came in", money(data.income), monthName(data.month), "in"],
       ["moneyout", "Spent", money(data.spent), `${dollars(Math.abs(saved))} ${saved < 0 ? "more" : "less"} than came in`],
-    ]),
-    el("div", { class: "home" },
-      el("div", {}, el("div", { class: "card" }, el("h2", { class: "statement" }, statement(data)), chart(data)), spending(data)),
-      el("div", {},
-        worthKnowing(data.insights),
-        sheet("Cash after cards", [["In the bank", data.cash], ["Owed on cards", -data.owed]], ["Left over", data.cash - data.owed])))];
+    ])),
+    card("month", "Spending this month", 8, el("div", { class: "card" }, el("h2", { class: "statement" }, statement(data)), chart(data))),
+    card("groups", "Where it went", 8, spending(data)),
+    card("facts", "Worth knowing", 4, worthKnowing(data.insights)),
+    card("cash", "Cash after cards", 4, sheet("Cash after cards", [["In the bank", data.cash], ["Owed on cards", -data.owed]], ["Left over", data.cash - data.owed])))];
 }
 
 /** the cash flow page: where the month's money came from and went. */
@@ -684,14 +663,16 @@ async function flow(query) {
   const [data, trends] = await Promise.all([month(query), ask("/api/trends")]);
   if (!data) return welcome();
   const saved = data.income - data.spent;
-  return [heading("Cash flow", months("flow", data)), stillLoading(data),
-    tiles([
+  return [heading("Cash flow", months("flow", data), editLayout()), stillLoading(data), board("flow",
+    card("figures", "Figures", 12, tiles([
       ["moneyin", "Total income", money(data.income), null, "in"],
       ["moneyout", "Total spending", money(data.spent)],
       ["wallet", "Net income", money(saved)],
       ["piggy", "Savings rate", data.income > 0 ? `${((saved / data.income) * 100).toFixed(1)}%` : "–", data.income > 0 ? null : "Needs income to compare with"],
-    ]),
-    flowChart(data), savings(data), groups(data, "Spending by group"), history(trends.months), yearly(trends.years)];
+    ])),
+    card("flow", "Where the money went", 12, flowChart(data)), card("savings", "Set aside in savings", 12, savings(data)),
+    card("groups", "Spending by group", 12, groups(data, "Spending by group")), card("months", "Month by month", 12, history(trends.months)),
+    card("years", "Compared with last year", 12, yearly(trends.years)))];
 }
 
 /** cents that went into savings this month, less what came back out. */
@@ -824,13 +805,14 @@ async function worth(query) {
     ["repeat", isNew ? "Change" : `Change since ${since}`, isNew ? "–" : `${change < 0 ? "−" : "+"}${money(Math.abs(change))}`,
       isNew ? "Shows from tomorrow" : first.total > 0 ? `${((change / first.total) * 100).toFixed(1)}%` : null],
     ["bank", "Accounts", String(data.accounts.length), banks.length === 1 ? `At ${banks[0]}` : `At ${banks.length} banks`]];
-  return [heading("Net worth"),
+  return [heading("Net worth", editLayout()),
     el("div", { class: "filters" },
       data.kinds.length > 1 ? switcher("Kind of account", [go("Everything", { view: "" }, !view), ...data.kinds.map((kind) => go(kind.name, { view: kind.slug }, kind.slug === view))]) : null,
       // a range means nothing until there are two days to compare
       isNew ? null : switcher("How far back", [["3m", "3 months"], ["", "1 year"], ["all", "All"]].map(([value, words]) => go(words, { range: value }, value === range)))),
-    tiles(view ? alone() : together()),
-    worthLine(data, name, isNew), makeup(data, view), holdings(data, since, isNew)];
+    // one kind has other figures than the whole, so it keeps its own layout
+    board(view ? "worth-kind" : "worth", card("figures", "Figures", 12, tiles(view ? alone() : together())),
+      card("line", "Over time", 12, worthLine(data, name, isNew)), card("makeup", "What it's made of", 12, makeup(data, view)), card("accounts", "Accounts", 12, holdings(data, since, isNew)))];
 }
 
 /** the total over time. redrawn at its real size. */
@@ -1031,8 +1013,9 @@ async function budget() {
   const data = await ask("/api/plan");
   synced(data.banks);
   if (!data.banks.length) return welcome();
-  return [heading("Budget", el("strong", {}, monthName(data.month))), stillLoading(data),
-    el("div", { class: "home" }, el("div", {}, limits(data.groups), ownCategories()), el("div", {}, bills(data.bills)))];
+  return [heading("Budget", el("strong", {}, monthName(data.month)), editLayout()), stillLoading(data), board("budget",
+    card("limits", "Monthly limits", 8, limits(data.groups)), card("own", "Your groups and categories", 8, ownCategories()),
+    card("bills", "Comes back every month", 4, bills(data.bills)))];
 }
 
 /** the groups as choices. */
@@ -1360,7 +1343,7 @@ async function accounts() {
     error: (bank) => `Last sync failed (${bank.error})`,
     disconnected: () => "Disconnected. Its history is kept.",
   };
-  const banks = data.banks.map((bank) => el("section", { class: "card" },
+  const banks = data.banks.map((bank) => card(bank.id, bank.name, 12, el("section", { class: "card" },
     el("div", { class: "bank-head" },
       el("span", { class: "chip" }, icon("bank")), el("div", { class: "grow" }, el("h2", {}, bank.name), el("p", { class: `quiet${bank.status === "needs_login" ? " alert" : ""}` }, states[bank.status](bank))),
       bank.status === "disconnected" ? null : el("div", { class: "buttons" },
@@ -1371,10 +1354,10 @@ async function accounts() {
       return el("tr", {}, el("th", { scope: "row" }, el("div", {}, icon((account.own_subtype ?? account.subtype) === "savings" ? "piggy" : ACCOUNTS[account.type] ?? "wallet"),
         el("span", {}, accountName(account), account.type === "depository" ? typePicker(account) : el("small", { class: "quiet" }, ` ${account.subtype}`)))),
         el("td", {}, account.balance === null ? "–" : `${money(account.balance)}${owed ? " owed" : ""}`));
-    })))));
+    }))))));
   return [el("div", { class: "bank-head bank" }, el("div", { class: "grow" }, el("h1", {}, "Accounts"),
     el("p", { class: "quiet" }, `${data.banks.length} bank connection${data.banks.length === 1 ? "" : "s"} used. Plaid's free plan allows 10 in total, and disconnecting doesn't give one back.`)),
-  el("div", { class: "buttons" }, el("a", { href: "/api/export.csv", class: "button", download: true }, icon("download"), "Download everything as CSV"), el("a", { class: "button-link", href: "/connect" }, icon("plus"), "Connect a bank"))), banks];
+  el("div", { class: "buttons" }, el("a", { href: "/api/export.csv", class: "button", download: true }, icon("download"), "Download everything as CSV"), el("a", { class: "button-link", href: "/connect" }, icon("plus"), "Connect a bank"), editLayout())), board("accounts", banks)];
 }
 
 /** a loan's own name, or its place on the bill. */
@@ -1401,14 +1384,14 @@ async function loans() {
   const open = new Map(data.banks.filter((bank) => bank.status !== "disconnected").map((bank) => [bank.id, bank.name]));
   const reported = data.accounts.filter((account) => account.type === "loan" && open.has(account.bank));
   const total = [...list, ...reported].reduce((sum, { balance }) => sum + (balance ?? 0), 0);
-  return [heading("Loans", el("button", { type: "button", class: "main", onclick: () => setLoan() }, "Add a loan")),
+  return [heading("Loans", el("button", { type: "button", class: "main", onclick: () => setLoan() }, "Add a loan"), editLayout()),
     list.length + reported.length > 1 ? el("p", { class: "total-line" }, el("strong", {}, money(total)), " owed in all") : null,
-    list.length ? el("section", { class: "card" }, loanList(list))
-      : el("section", { class: "card" }, el("p", {}, "Add a loan here when its lender can't be connected, like MOHELA. Link the payments from your bank account, and they bring the balance down.")),
-    reported.length ? el("section", { class: "card" }, el("h2", {}, icon("bank"), "From your banks"),
+    board("loans", card("entered", "Loans you entered", 12, list.length ? el("section", { class: "card" }, loanList(list))
+      : el("section", { class: "card" }, el("p", {}, "Add a loan here when its lender can't be connected, like MOHELA. Link the payments from your bank account, and they bring the balance down."))),
+    card("reported", "From your banks", 12, reported.length ? el("section", { class: "card" }, el("h2", {}, icon("bank"), "From your banks"),
       el("table", { class: "sheet" }, el("tbody", {}, reported.map((account) => el("tr", {},
         el("th", { scope: "row" }, accountName(account), el("small", { class: "quiet" }, ` ${open.get(account.bank)}`)),
-        el("td", {}, account.balance === null ? "–" : `${money(account.balance)} owed`)))))) : null];
+        el("td", {}, account.balance === null ? "–" : `${money(account.balance)} owed`)))))) : null))];
 }
 
 /** loans entered by hand, each with how its balance came about. */
@@ -1726,16 +1709,16 @@ function aiState(ai) {
 async function ai() {
   const [state, data] = await Promise.all([ask("/api/ai"), month("")]);
   aiTab(state.up);
-  const title = heading("Local AI", el("a", { class: "button", href: "#settings" }, icon("sliders"), "Connection"));
+  const title = heading("Local AI", el("a", { class: "button", href: "#settings" }, icon("sliders"), "Connection"), state.up ? editLayout() : null);
   if (!state.up) return [title, el("section", { class: "card" }, aiState(state))];
   const { headline } = data?.insights ?? {};
-  return [title, asking(),
-    el("section", { class: "card" }, el("h2", {}, icon("sparkle"), "This month"),
-      headline ? el("p", { class: "headline" }, headline) : el("p", { class: "quiet" }, "No summary yet. It writes one once there are a few things worth knowing.")),
-    el("section", { class: "card" }, el("h2", {}, icon("tag"), "What it sorted"),
-      data?.guesses.length ? el("ul", { class: "look" }, guessed(data.guesses)) : el("p", { class: "quiet" }, "Nothing waiting for you. Merchants your bank couldn't place show up here once it has sorted them.")),
-    el("section", { class: "card" }, el("h2", {}, icon("server"), "How it's doing"), aiState(state),
-      el("p", { class: "quiet" }, "It runs on your own network and never supplies a number. Every figure comes from your transactions."))];
+  return [title, asking(), board("ai",
+    card("month", "This month", 12, el("section", { class: "card" }, el("h2", {}, icon("sparkle"), "This month"),
+      headline ? el("p", { class: "headline" }, headline) : el("p", { class: "quiet" }, "No summary yet. It writes one once there are a few things worth knowing."))),
+    card("sorted", "What it sorted", 12, el("section", { class: "card" }, el("h2", {}, icon("tag"), "What it sorted"),
+      data?.guesses.length ? el("ul", { class: "look" }, guessed(data.guesses)) : el("p", { class: "quiet" }, "Nothing waiting for you. Merchants your bank couldn't place show up here once it has sorted them."))),
+    card("state", "How it's doing", 12, el("section", { class: "card" }, el("h2", {}, icon("server"), "How it's doing"), aiState(state),
+      el("p", { class: "quiet" }, "It runs on your own network and never supplies a number. Every figure comes from your transactions."))))];
 }
 
 /** the colours to choose from, by the name in the style sheet. */

@@ -52,7 +52,11 @@ All of these show the built-in demo's made-up data.
 
 ![Settings: light or dark, four color themes, and the address and model of an Ollama server](docs/screenshots/settings.png)
 
-**Dark mode and phones:** light or dark follows your device until you choose one in Settings. There are four color themes there too. Drag the pages in the side bar into the order you like. On a phone, hold one for a moment first. Each device keeps its own theme and order.
+**Your own layout:** press "Edit layout" on a page to drag its cards, change their width or hide them.
+
+![Editing the dashboard: each card has a grip to drag it by, a width and a button to hide it](docs/screenshots/edit-layout.png)
+
+**Dark mode and phones:** light or dark follows your device until you choose one in Settings. There are four color themes there too. Drag the pages in the side bar into the order you like. On a phone, hold one for a moment first. Each device keeps its own theme, page order and card layout.
 
 <p>
   <img src="docs/screenshots/dashboard-dark.png" alt="The dashboard in dark mode" width="66%">

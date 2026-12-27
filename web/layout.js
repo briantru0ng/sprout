@@ -44,13 +44,18 @@ function ordered(ids, saved = []) {
 function fill(slots) {
   for (const slot of slots) slot.style.minHeight = "";
   const shown = slots.filter((slot) => slot.offsetHeight);
-  const rows = shown.map((slot) => Math.ceil((slot.offsetHeight + GAP) / ROW));
+  if (!shown.length) return;
+  // zoom and screen scaling can make a row a little under its size. the first in this list is the real one
+  const row = parseFloat(getComputedStyle(shown[0].parentElement).gridTemplateRows) || ROW;
+  const heights = shown.map((slot) => slot.offsetHeight);
+  const rows = heights.map((height) => Math.ceil((height + GAP) / row));
   shown.forEach((slot, at) => { slot.style.gridRowEnd = `span ${rows[at]}`; });
-  const boxes = shown.map((slot, at) => ({ left: slot.offsetLeft, right: slot.offsetLeft + slot.offsetWidth, top: slot.offsetTop, end: slot.offsetTop + rows[at] * ROW }));
+  const boxes = shown.map((slot, at) => ({ left: slot.offsetLeft, right: slot.offsetLeft + slot.offsetWidth, top: slot.offsetTop, end: slot.offsetTop + heights[at] + GAP }));
   const bottom = Math.max(...boxes.map((box) => box.end));
   shown.forEach((slot, at) => {
     const box = boxes[at];
-    const below = boxes.filter((other) => other.top >= box.end && other.left < box.right && other.right > box.left);
+    // half the gap to spare, since a rounded place can be a pixel off
+    const below = boxes.filter((other) => other.top >= box.end - GAP / 2 && other.left < box.right && other.right > box.left);
     slot.style.minHeight = `${Math.min(bottom, ...below.map((other) => other.top)) - box.top - GAP}px`;
   });
 }

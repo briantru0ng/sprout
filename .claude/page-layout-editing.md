@@ -21,6 +21,8 @@ lets a person drag, resize and hide the cards of a page.
 ## Constraints & decisions
 - cards take as many 2px rows as they are tall, set by `fill`, which then stretches each into the space under it.
   a stretched card hides changes in its content's height, so a `MutationObserver` runs `fill` again. widths and rows go through `node.style` or classes, since the policy blocks inline styles
+- zoom and screen scaling can draw a 2px row as 1.99px, so `fill` asks the browser for the real height. counting on 2px
+  made cards overlap at 110%
 - a line shows where the card will land, and nothing moves until you let go. moving cards during the drag made
   them jump back and forth under the pointer
 - what is on a card is `inert` while you arrange, so a drag can't press it

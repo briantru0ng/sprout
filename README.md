@@ -36,7 +36,7 @@ All of these show the built-in demo's made-up data.
 
 ![Loans: four student loans on one bill, with how each payment was split between them](docs/screenshots/loans.png)
 
-**Transactions:** search every month, or filter by account and group.
+**Transactions:** search every month, filter by account, group, category, dates or amount, and sort by date, size or name.
 
 ![Transactions: a searchable list with a category for each purchase](docs/screenshots/transactions.png)
 
@@ -216,7 +216,7 @@ This page lists what Sprout can't sort by itself. To file several at once, tick 
 
 - **Changing your mind:** file it again. If it was half of a transfer, the match comes back.
 - **"Always do this for…"** covers that merchant's past and future transactions. Ones you filed one by one before keep their choice, and Sprout asks whether to change those too. Matched transfers stay transfers, and "Income" only covers money coming in.
-- **Finding things:** the Transactions page can also list only income, or only your own money moving.
+- **Finding things:** the Transactions page can also list only income, or only your own money moving. The date and amount filters there take a range, and dates replace the month. "At least" and "At most" go by size, so refunds and money in are found too.
 
 ## Your own categories
 

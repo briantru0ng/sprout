@@ -516,7 +516,20 @@ const LINE: &str = "SELECT id, day, merchant, account, amount, pending, category
     account_id IN (SELECT id FROM savers) AS saves, account_id
     FROM ledger l";
 
-/// activity for a month, filtered by text, account or group. a matched transfer is one line, not two.
+/// the order for a sort named in the address. only these reach the sql, never the text itself.
+fn order(name: Option<&str>) -> &'static str {
+    match name {
+        Some("oldest") => "day, id",
+        // by size, since money in is stored negative
+        Some("largest") => "ABS(amount) DESC, day DESC, id",
+        Some("smallest") => "ABS(amount), day DESC, id",
+        Some("name") => "merchant COLLATE NOCASE, day DESC, id",
+        _ => "day DESC, id",
+    }
+}
+
+/// activity for a month, or for the dates asked for, filtered by text, account, group, category and
+/// amount. a matched transfer is one line, not two.
 pub fn activity(db: &Db, request: &Request, today: Day) -> Result<Json, String> {
     let from = chosen_month(request, today);
     let text = request.param("q").map(contains);
@@ -525,23 +538,38 @@ pub fn activity(db: &Db, request: &Request, today: Day) -> Result<Json, String> 
         .and_then(|o| o.parse::<i64>().ok())
         .unwrap_or(0);
     offset = offset.clamp(0, 1_000_000);
-    // a search looks through all history, since you rarely know the month
+    // chosen dates replace the month, and either end can stay open. a search without them looks
+    // through all history, since you rarely know the month
+    let since = request.param("from").and_then(parse);
+    let until = request.param("to").and_then(parse).map(|day| day + 1);
+    let (first, end) = if text.is_some() || since.is_some() || until.is_some() {
+        (since.unwrap_or(Day::MIN), until.unwrap_or(Day::MAX))
+    } else {
+        (from, month_start(from, 1))
+    };
+    let cents = |name: &str| Json::parse(request.param(name)?).ok()?.cents();
     let fits = |t: &str| {
         format!(
-            "(?1 IS NOT NULL OR ({t}.day >= ?2 AND {t}.day < ?3))
+            "{t}.day >= ?2 AND {t}.day < ?3
             AND (?1 IS NULL OR {t}.merchant LIKE ?1 ESCAPE '\\')
             AND (?4 IS NULL OR {t}.account_id = ?4)
             AND (?5 IS NULL OR (?5 IN ('income', 'move') AND {t}.kind = ?5)
-                OR ({t}.kind = 'spend' AND ({t}.category = ?5 OR {t}.category LIKE ?5 || '.%')))"
+                OR ({t}.kind IN ('spend', 'income') AND ({t}.category = ?5 OR {t}.category LIKE ?5 || '.%')))
+            AND (?6 IS NULL OR {t}.category = ?6)
+            AND (?7 IS NULL OR ABS({t}.amount) >= ?7)
+            AND (?8 IS NULL OR ABS({t}.amount) <= ?8)"
         )
     };
     let filter = format!("WHERE {}", fits("l"));
     let mut values: Vec<Val> = vec![
         text.into(),
-        from.into(),
-        month_start(from, 1).into(),
+        first.into(),
+        end.into(),
         request.param("account").into(),
         request.param("group").into(),
+        request.param("category").into(),
+        cents("min").into(),
+        cents("max").into(),
     ];
     let sums = format!(
         "SELECT SUM(CASE WHEN kind = 'spend' THEN amount END),
@@ -565,7 +593,8 @@ pub fn activity(db: &Db, request: &Request, today: Day) -> Result<Json, String> 
     );
     let sql = format!(
         "{LINE} {filter} AND NOT (l.matched AND EXISTS ({other}))
-        ORDER BY day DESC, id LIMIT ?6 OFFSET ?7"
+        ORDER BY {} LIMIT ?9 OFFSET ?10",
+        order(request.param("sort"))
     );
     // one extra row tells us whether there is another page
     values.extend([(PAGE + 1).into(), offset.into()]);

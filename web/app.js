@@ -1399,43 +1399,76 @@ function line(item) {
   const cents = item.currency === "USD" ? money(Math.abs(item.amount)) : `${(Math.abs(item.amount) / 100).toFixed(2)} ${item.currency}`;
   const where = item.category === "income" && item.saves ? SAVED_INCOME : item.label;
   return el("tr", { class: moved ? "moved" : null },
-    el("td", { class: "date" }, dayName(item.date)),
+    el("td", { class: "date" }, fullDay(item.date)),
     el("td", { class: "who" }, el("div", {}, chip(item.category), el("span", {}, isWhole ? el("span", { class: "ends" }, route) : [el("span", { class: "name" }, item.merchant), route ? el("small", { class: "ends" }, route) : null], item.pending ? el("small", {}, "Pending") : null))),
     el("td", { class: "what" }, el("button", { type: "button", class: "plain", onclick: () => pick(item), "aria-label": `${where}. Change category for ${isWhole ? `${money(Math.abs(item.amount))} ${ends(item).join(" ").replace("From", "from")}` : item.merchant}` }, where), item.guessed ? el("small", {}, "AI guess") : null),
     el("td", { class: "account quiet" }, isWhole ? null : item.account),
     el("td", { class: `amount${item.amount < 0 && !moved ? " in" : ""}` }, item.amount < 0 && !isWhole ? `+${cents}` : cents, moved ? el("small", {}, "Not counted") : null));
 }
 
+/** the ways to order transactions. the first is what you get without choosing. */
+const SORTS = [["", "Newest first"], ["oldest", "Oldest first"], ["largest", "Largest first"], ["smallest", "Smallest first"], ["name", "Name, A to Z"]];
+
 /** the activity page. */
 async function activity(query) {
   const [data, { accounts }] = await Promise.all([ask(`/api/activity?${query}`), ask("/api/accounts")]);
   const filters = Object.fromEntries(query);
-  const go = (changes) => { location.hash = link("activity", { ...filters, offset: "", ...changes }); };
-  const choice = (label, name, options) => {
-    const box = el("select", { "aria-label": label, onchange: (event) => go({ [name]: event.target.value }) },
-      el("option", { value: "" }, label), options.map(([value, text]) => el("option", { value }, text)));
+  const { month, offset: skipped, sort, ...narrowed } = filters;
+  const offset = Number(skipped ?? 0);
+  // reads the whole form, so choosing from a list keeps what was typed
+  const apply = () => {
+    const asked = Object.fromEntries(new FormData(form));
+    asked.q = asked.q.trim();
+    // the server reads amounts as json, which has no ".5"
+    for (const name of ["min", "max"]) asked[name] = asked[name] && String(Number(asked[name]));
+    if (!asked.category?.startsWith(`${asked.group}.`) && asked.category !== asked.group) asked.category = "";
+    location.hash = link("activity", { month, ...asked });
+  };
+  const choice = (label, name, options, props = {}) => {
+    const box = el("select", { name, class: `pill${filters[name] && name !== "sort" ? " on" : ""}`, "aria-label": label, onchange: apply, ...props }, options.map(([value, text]) => el("option", { value }, text)));
     box.value = filters[name] ?? "";
     return box;
   };
-  const [year, month] = data.month.split("-").map(Number);
-  const near = (step) => { const day = new Date(year, month - 1 + step, 1); return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}`; };
+  const field = (label, name, props) => el("label", {}, label, el("input", { name, value: filters[name] ?? "", ...props }));
+  const dollar = { type: "number", min: 0, step: "0.01", inputmode: "decimal", placeholder: "$" };
+  /** a range in a panel that opens under its name. it waits for "apply", because a date changes on every key. */
+  const range = (words, isOn, ...fields) => el("details", { class: "range", name: "range" }, el("summary", { class: `pill${isOn ? " on" : ""}` }, words, icon("down")),
+    el("div", { class: "panel" }, fields, el("button", { class: "main" }, "Apply")));
+  const says = (low, high, any, since, until, show) => low && high ? `${show(low)} – ${show(high)}` : low ? since(show(low)) : high ? until(show(high)) : any;
+  const [year, monthNumber] = data.month.split("-").map(Number);
+  const near = (step) => { const day = new Date(year, monthNumber - 1 + step, 1); return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}`; };
   const isLatest = toDate(near(1)) > new Date();
-  const offset = Number(filters.offset ?? 0);
-  const { month: _, offset: __, ...kept } = filters;
-  return [heading("Transactions"),
-    el("form", { class: "filters", role: "search", onsubmit: (event) => { event.preventDefault(); go({ q: event.target.q.value.trim() }); } },
-      filters.q ? null : months("activity", { month: data.month, previous: near(-1), next: isLatest ? null : near(1) }, kept),
-      el("input", { type: "search", name: "q", placeholder: "Search every month", "aria-label": "Search every month", value: filters.q ?? "" }),
-      choice("All accounts", "account", accounts.map((account) => [account.id, account.mask ? `${account.name} ${account.mask}` : account.name])),
-      choice("All groups", "group", categories.map((group) => [group.slug, group.name]))),
-    // moves are never added up, because money going both ways has no useful sum
-    filters.group === "move" ? null : el("p", { class: "total-line" }, el("strong", {}, money(filters.group === "income" ? data.income : data.spent)), filters.group === "income" ? " came in " : " spent ",
-      el("span", { class: "quiet" }, filters.q ? "in what matches" : `in ${monthName(data.month)}`)),
-    el("div", { class: "card" }, data.lines.length ? el("table", { class: "sheet lines" }, el("tbody", {}, data.lines.map(line))) : el("p", { class: "quiet" }, "No transactions match.")),
+  const isDated = Boolean(filters.from || filters.to);
+  const isSized = Boolean(filters.min || filters.max);
+  const isIn = filters.group === "income" || filters.group?.startsWith("income.");
+  const subs = categories.find((group) => group.slug === filters.group)?.subs ?? [];
+  const search = isDated ? "Search these dates" : "Search every month";
+  const form = el("form", { id: "find", class: "finder", role: "search", onsubmit: (event) => { event.preventDefault(); apply(); } },
+    el("div", { class: "seek" }, el("button", { "aria-label": "Search" }, icon("search")), el("input", { type: "search", name: "q", placeholder: search, "aria-label": search, value: filters.q ?? "" })),
+    el("div", { class: "pills" },
+      choice("Account", "account", [["", "All accounts"], ...accounts.map((account) => [account.id, account.mask ? `${account.name} ${account.mask}` : account.name])]),
+      choice("Group", "group", [["", "All groups"], ...categories.map((group) => [group.slug, group.name]), ["uncategorized", "Uncategorized"]]),
+      subs.length > 1 ? choice("Category", "category", [["", "All categories"], ...subs.map((sub) => [sub.slug, sub.name])]) : null,
+      range(says(filters.from, filters.to, "Any date", (day) => `Since ${day}`, (day) => `Until ${day}`, fullDay), isDated, field("From", "from", { type: "date" }), field("To", "to", { type: "date" })),
+      range(says(filters.min, filters.max, "Any amount", (cost) => `${cost} or more`, (cost) => `Up to ${cost}`, (text) => exact.format(Number(text)).replace(".00", "")), isSized, field("At least", "min", dollar), field("At most", "max", dollar)),
+      Object.values(narrowed).some(Boolean) ? el("a", { class: "clear", href: link("activity", { month, sort }) }, "Clear filters") : null));
+  return [heading("Transactions", filters.q || isDated ? null : months("activity", { month: data.month, previous: near(-1), next: isLatest ? null : near(1) }, { ...narrowed, sort })), form,
+    el("section", { class: "card" }, el("div", { class: "card-head list-head" },
+      // moves are never added up, because money going both ways has no useful sum
+      filters.group === "move" ? el("p", { class: "quiet" }, "Your own money moving, so there's no total") : el("p", { class: "total-line" }, el("strong", {}, money(isIn ? data.income : data.spent)), isIn ? " came in " : " spent ",
+        el("span", { class: "quiet" }, filters.q || isDated || isSized ? "in what matches" : `in ${monthName(data.month)}`)),
+      el("label", { class: "sort" }, el("span", { class: "quiet" }, "Sort"), choice("Sort by", "sort", SORTS, { form: "find" }))),
+    data.lines.length ? el("table", { class: "sheet lines" }, el("tbody", {}, data.lines.map(line))) : el("p", { class: "quiet" }, "No transactions match.")),
     el("p", { class: "buttons" },
-      offset > 0 ? el("a", { href: link("activity", { ...filters, offset: Math.max(0, offset - 100) || "" }) }, "Newer") : null,
-      data.more ? el("a", { href: link("activity", { ...filters, offset: offset + 100 }) }, "Older") : null)];
+      offset > 0 ? el("a", { href: link("activity", { ...filters, offset: Math.max(0, offset - 100) || "" }) }, "Previous") : null,
+      data.more ? el("a", { href: link("activity", { ...filters, offset: offset + 100 }) }, "Next") : null)];
 }
+
+// a panel closes when you look elsewhere
+for (const kind of ["pointerdown", "keydown"]) document.addEventListener(kind, (event) => {
+  if (kind === "keydown" && event.key !== "Escape") return;
+  for (const panel of document.querySelectorAll(".range[open]")) if (kind === "keydown" || !panel.contains(event.target)) panel.open = false;
+});
 
 /** an icon for each kind of account. */
 const ACCOUNTS = { credit: "card", loan: "receipt", investment: "growth", depository: "wallet" };

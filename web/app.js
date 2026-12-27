@@ -1892,12 +1892,19 @@ for (const kind of ["pointerdown", "keydown"]) document.addEventListener(kind, (
 /** an icon for each kind of account. */
 const ACCOUNTS = { credit: "card", loan: "receipt", investment: "growth", depository: "wallet" };
 
-/** a cash account's type, which you can change. the bank's own word stays on offer. */
+/** the types an investment account can have, by where each puts it. */
+const HOLDS = [["retire", "retirement", "Retirement"], ["invest", "brokerage", "Investments"], ["health", "hsa", "Health savings"]];
+
+/** an account's type, which you can change. what the bank says stays on offer. */
 function typePicker(account) {
-  const bank = account.subtype || "no type";
+  const isCash = account.type === "depository";
+  // a bank's word like brokerage doesn't say where the account ended up, since its name counts too
+  const bank = isCash ? account.subtype || "no type" : HOLDS.find(([kind]) => kind === account.kind)?.[2] ?? "Other";
+  const usual = isCash ? account.subtype : HOLDS.find(([kind]) => kind === account.kind)?.[1];
+  const types = isCash ? [["checking", "Checking"], ["savings", "Savings"]] : HOLDS.map(([, value, name]) => [value, name]);
   const box = el("select", { class: "type", "aria-label": `Type of ${accountName(account)}`, onchange: () => act(() => ask("/api/account/type", { account: account.id, type: box.value || null })) },
     el("option", { value: "" }, `${bank[0].toUpperCase()}${bank.slice(1)} (default)`),
-    [["checking", "Checking"], ["savings", "Savings"]].filter(([value]) => value !== account.subtype || value === account.own_subtype).map(([value, name]) => el("option", { value }, name)));
+    types.filter(([value]) => value !== usual || value === account.own_subtype).map(([value, name]) => el("option", { value }, name)));
   box.value = account.own_subtype ?? "";
   return box;
 }
@@ -1921,7 +1928,7 @@ async function accounts() {
     el("table", { class: "sheet" }, el("tbody", {}, data.accounts.filter((account) => account.bank === bank.id).map((account) => {
       const owed = account.type === "credit" || account.type === "loan";
       return el("tr", {}, el("th", { scope: "row" }, el("div", {}, icon((account.own_subtype ?? account.subtype) === "savings" ? "piggy" : ACCOUNTS[account.type] ?? "wallet"),
-        el("span", {}, accountName(account), account.type === "depository" ? typePicker(account) : el("small", { class: "quiet" }, ` ${account.subtype}`)))),
+        el("span", {}, accountName(account), account.type === "depository" ? null : el("small", { class: "quiet" }, ` ${account.subtype}`), owed ? null : typePicker(account)))),
         el("td", {}, account.balance === null ? "–" : `${money(account.balance)}${owed ? " owed" : ""}`));
     }))))));
   const typed = data.accounts.filter((account) => account.bank === "manual");

@@ -228,7 +228,7 @@ Early in a month it's often there only because pay hasn't arrived yet.
 
 The Cash flow page shows what you moved into savings each month, and which account got it. It isn't counted as spending.
 
-- **Account type:** Sprout goes by what your bank calls the account. If that's wrong, choose Checking or Savings under its name on the Accounts page. Past months update too.
+- **Account type:** Sprout goes by what your bank calls the account. If that's wrong, choose another under its name on the Accounts page: Checking or Savings for cash, and Retirement, Investments or Health savings for the rest. Past months update too.
 - **What counts:** transfers into a savings account, less transfers back out. Moving money between two savings accounts changes nothing.
 - **Pay sent straight to savings:** file it as Income. It then counts as income and as set aside, both at once. Interest works the same way.
 - **Savings at a bank that isn't connected:** file the transfer as "To or from savings" and it shows as "Other savings".

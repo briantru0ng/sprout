@@ -441,10 +441,14 @@ pub fn save_sync(
     })
 }
 
-/// sets whether a cash account is for checking or savings, or goes back to what the bank says.
-/// false when there is no such cash account.
+/// sets what an account is for, or goes back to what the bank says. cash can be for checking or
+/// savings, and an investment account can be any of the other three. one entered by hand already
+/// has a kind. false when no account fits.
 pub fn set_subtype(db: &Db, account: &str, subtype: Option<&str>) -> Result<bool, String> {
-    let sql = "UPDATE accounts SET own_subtype = ? WHERE id = ? AND type = 'depository'";
+    let sql = "UPDATE accounts SET own_subtype = ?1 WHERE id = ?2 AND item_id <> 'manual' AND CASE
+        WHEN type = 'depository' THEN ?1 IS NULL OR ?1 IN ('checking', 'savings')
+        WHEN type IN ('investment', 'other') THEN ?1 IS NULL OR ?1 IN ('retirement', 'brokerage', 'hsa')
+        ELSE 0 END";
     Ok(db.run(sql, &[subtype.into(), account.into()])? > 0)
 }
 

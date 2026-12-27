@@ -53,8 +53,18 @@ pub struct Account {
     pub is_loan: bool,
 }
 
+/// sorts an account by the type you chose, or else by what the bank says.
+fn kind_with(own: Option<&str>, kind: &str, subtype: &str, name: &str) -> &'static str {
+    match own {
+        Some("hsa") => "health",
+        Some("retirement") => "retire",
+        Some("brokerage") => "invest",
+        _ => kind_of(kind, subtype, name),
+    }
+}
+
 /// sorts an account. some banks call a 457(b) a plain brokerage account, so its name counts too.
-fn kind_of(kind: &str, subtype: &str, name: &str) -> &'static str {
+pub fn kind_of(kind: &str, subtype: &str, name: &str) -> &'static str {
     let text = format!("{subtype} {name}")
         .to_lowercase()
         .replace(['(', ')'], "");
@@ -72,7 +82,7 @@ fn kind_of(kind: &str, subtype: &str, name: &str) -> &'static str {
 /// every account that counts toward net worth. the same ones as on the dashboard.
 pub fn accounts(db: &Db) -> Result<Vec<Account>, String> {
     let sql = "SELECT a.id, a.name, a.mask, i.name, a.subtype, a.balance, a.type,
-            COALESCE(a.own_subtype, a.subtype), a.id IN (SELECT id FROM savers)
+            COALESCE(a.own_subtype, a.subtype), a.id IN (SELECT id FROM savers), a.own_subtype
         FROM accounts a JOIN items i ON i.id = a.item_id
         WHERE i.status <> 'disconnected' AND a.currency = 'USD' AND a.balance IS NOT NULL
             AND a.type IN ('depository', 'credit', 'loan', 'investment', 'other')
@@ -82,7 +92,12 @@ pub fn accounts(db: &Db) -> Result<Vec<Account>, String> {
         name: row.text(1),
         mask: row.text(2),
         bank: row.text(3),
-        kind: kind_of(&row.text(6), &row.text(4), &row.text(1)),
+        kind: kind_with(
+            row.opt_text(9).as_deref(),
+            &row.text(6),
+            &row.text(4),
+            &row.text(1),
+        ),
         subtype: row.text(7),
         saves: row.int(8) == 1,
         is_loan: row.text(6) == "loan",
@@ -196,7 +211,18 @@ pub fn worth(db: &Db, request: &Request, today: Day) -> Result<Json, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::kind_of;
+    use super::{kind_of, kind_with};
+
+    #[test]
+    fn your_choice_beats_the_bank_and_the_name() {
+        let name = "UNIV RETIREMENT HEALTHCARE SAVINGS PL";
+        let sort = |own| kind_with(own, "investment", "brokerage", name);
+        assert_eq!(sort(None), "retire");
+        assert_eq!(sort(Some("hsa")), "health");
+        assert_eq!(sort(Some("brokerage")), "invest");
+        assert_eq!(kind_with(Some("retirement"), "other", "", "X"), "retire");
+        assert_eq!(kind_with(Some("savings"), "depository", "", "X"), "cash");
+    }
 
     #[test]
     fn sorts_accounts_by_type_then_name() {

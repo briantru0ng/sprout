@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use crate::transfers::MAX_GAP;
 use crate::json::{Json, obj};
 use crate::http::Request;
+use crate::worth::kind_of;
 use crate::own::{self, Names};
 use crate::ai::{Search, insights, month_so_far};
 
@@ -648,6 +649,11 @@ pub fn accounts(db: &Db, today: Day) -> Result<Json, String> {
             ("balance", row.opt_int(6).into()),
             ("currency", row.text(7).into()),
             ("own_subtype", row.opt_text(8).into()),
+            // where it goes when you choose nothing
+            (
+                "kind",
+                kind_of(&row.text(4), &row.text(5), &row.text(2)).into(),
+            ),
             // only for one entered by hand: the newest balance typed, and what changes it monthly
             ("as_of", row.opt_int(9).map(format).into()),
             ("entered", row.opt_int(10).into()),

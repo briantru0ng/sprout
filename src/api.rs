@@ -1222,18 +1222,20 @@ fn set_limit(app: &App, body: &Json) -> Answer {
     Ok(obj([("ok", true.into())]))
 }
 
-/// says whether an account is for checking or savings. null goes back to the bank's word.
+/// says what an account is for. null goes back to the bank's word.
 fn set_type(app: &App, body: &Json) -> Answer {
     let account = field(body, "account")?;
     let subtype = match body.get("type") {
         Json::Null => None,
         subtype => match subtype.str() {
-            Some(name @ ("checking" | "savings")) => Some(name),
-            _ => return refuse(400, "An account can be checking or savings."),
+            Some(name @ ("checking" | "savings" | "retirement" | "brokerage" | "hsa")) => {
+                Some(name)
+            }
+            _ => return refuse(400, "That isn't a type an account can have."),
         },
     };
     if !set_subtype(&app.db(), account, subtype)? {
-        return refuse(404, "Only a checking or savings account can change type.");
+        return refuse(404, "This account can't have that type.");
     }
     Ok(obj([("ok", true.into())]))
 }

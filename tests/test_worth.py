@@ -40,6 +40,28 @@ def test_kinds_add_up_to_net_worth(app: App) -> None:
     assert [day["total"] for day in data["days"]] == [999980]
 
 
+def test_you_can_say_what_an_account_is_for(app: App) -> None:
+    """a healthcare plan with retirement in its name moves to health savings, also after a sync."""
+    app.plaid.accounts["investbank"] = [account("care", "UNIV RETIREMENT HEALTHCARE SAVINGS PL", "1035", "investment", "brokerage", 1436.31)]
+    app.connect("investbank", ["1035"])
+    app.connect("checkingbank", ["1111", "2222"])
+    past(app, 10, care=100000, chk=0, sav=0)
+    assert kinds(app.get("/api/worth"))["retire"] == 143631
+    choose = lambda name, kind, expect=200: app.post("/api/account/type", {"account": name, "type": kind}, expect=expect)
+    choose("care", "hsa")
+    app.post("/api/sync", {})
+    assert kinds(app.get("/api/worth")) == {"cash": 500010, "health": 143631}
+    # the past moves along
+    assert app.get("/api/worth?view=health")["days"][0]["total"] == 100000
+    assert {a["id"]: a["kind"] for a in app.get("/api/forecast")["accounts"]}["care"] == "health"
+    # each sort of account only takes a type that fits it
+    choose("care", "savings", 404)
+    choose("chk", "hsa", 404)
+    choose("care", "nonsense", 400)
+    choose("care", None)
+    assert kinds(app.get("/api/worth"))["retire"] == 143631
+
+
 def test_only_kinds_you_have_are_offered(app: App) -> None:
     """choices follow the connected banks, and an old link still opens after one is gone."""
     assert app.get("/api/worth")["kinds"] == []

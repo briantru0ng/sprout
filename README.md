@@ -44,7 +44,15 @@ All of these show the built-in demo's made-up data.
 
 ![Accounts: three banks, one asking for a new sign-in](docs/screenshots/accounts.png)
 
-**Dark mode and phones:** light or dark follows your device until you press the button in the side bar. Drag the pages in the side bar into the order you like. On a phone, hold one for a moment first. Each device keeps its own order.
+**Local AI:** ask about your spending, and see what the model sorted. This page is in the side bar only while your Ollama server answers.
+
+![Local AI: a question about food answered with a total for each month](docs/screenshots/local-ai.png)
+
+**Settings:** themes, and the connection to your Ollama server.
+
+![Settings: light or dark, four color themes, and the address and model of an Ollama server](docs/screenshots/settings.png)
+
+**Dark mode and phones:** light or dark follows your device until you choose one in Settings. There are four color themes there too. Drag the pages in the side bar into the order you like. On a phone, hold one for a moment first. Each device keeps its own theme and order.
 
 <p>
   <img src="docs/screenshots/dashboard-dark.png" alt="The dashboard in dark mode" width="66%">
@@ -149,6 +157,16 @@ Some lenders can't be connected. Federal student loan servicers like MOHELA usua
 - **Bills:** anything charged three times about a month apart is listed with its next date, and marked if it doesn't arrive.
 - **Trends:** the Cash flow page compares the last 12 months. Once there's enough history, it also compares this year with the same dates last year.
 
+## Beyond income
+
+When a month needed more money than came in, the picture on the Cash flow page adds a "Beyond income" source to make up the difference. It's what you spent plus what you moved to savings, less your income. A line under the picture says which of these caused it:
+
+- **You spent more than came in.** The rest came from money you already had, or is on a card you haven't paid yet.
+- **You saved more than was left.** You didn't overspend. Part of what you moved to savings was already in checking.
+- **Some deposits aren't counted.** Sprout doesn't call a deposit income until it knows what it is. The page says how much is waiting, and filing it as Income shrinks the gap.
+
+Early in a month it's often there only because pay hasn't arrived yet.
+
 ## Money set aside in savings
 
 The Cash flow page shows what you moved into savings each month, and which account got it. It isn't counted as spending.
@@ -190,15 +208,17 @@ When nothing fits, choose "New category…" while filing a purchase, or add one 
 
 ## Local AI (optional)
 
-Point `OLLAMA_URL` at an Ollama server on your own network. It does three jobs:
+Open Settings, enter the address of an Ollama server on your own network, like `http://100.64.0.5:11434`, and press Connect. You can also set `OLLAMA_URL` in `.env`. It does three jobs:
 
 - **Sorts merchants** Plaid couldn't place or wasn't sure about. You keep or change each guess, and your choices teach it.
 - **Summarizes the month** in one sentence above facts Sprout worked out itself.
 - **Reads questions** like "coffee since October" and turns them into a search.
 
+The Local AI page appears in the side bar while the server answers, and goes away when it doesn't.
+
 The model never supplies a number: every figure comes from the database. A guess can only move spending between groups. It can't mark something as a transfer or as income, so it can't change your totals. Sprout refuses addresses outside your network and Ollama's cloud models. If Ollama is off, everything else keeps working.
 
-Check that the container can reach it:
+Settings says whether Sprout can reach it. If it can't, Ollama may be listening only to its own machine: set `OLLAMA_HOST=0.0.0.0` there. `localhost` won't work, because inside the container that means the container itself. To check by hand:
 
 ```bash
 sudo docker compose exec sprout curl -s http://<ollama address>:11434/api/version
@@ -218,7 +238,7 @@ Sprout used to be called Stash. Your `.env` and data keep working as they are: `
 | `ALLOWED_LOGINS` | Tailscale logins that may use it, separated by commas |
 | `PLAID_ENV`, `PLAID_CLIENT_ID`, `PLAID_SECRET` | Plaid access |
 | `SYNC_TIME`, `TZ` | when the nightly sync runs |
-| `OLLAMA_URL`, `OLLAMA_MODEL` | the local model. Leave the address empty to turn AI off |
+| `OLLAMA_URL`, `OLLAMA_MODEL` | the local model, unless you chose another one in Settings or turned it off there |
 
 After changing `.env`, run `sudo docker compose up -d`.
 

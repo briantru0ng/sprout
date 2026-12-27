@@ -3,6 +3,9 @@
 use std::process::{Command, Stdio};
 use std::io::Write;
 
+/// the largest answer to accept, so a wrong address can't fill the memory
+const MAX_ANSWER: usize = 4 * 1024 * 1024;
+
 /// one request to make.
 pub struct Post<'a> {
     pub url: &'a str,
@@ -24,7 +27,7 @@ pub fn post(request: &Post) -> (u16, String) {
     // everything goes through stdin, since arguments are visible to other processes
     let mut config = format!(
         "url = {}\nheader = \"Content-Type: application/json\"\nheader = {}\ndata-raw = {}\n\
-         max-time = {}\nwrite-out = \"\\n%{{http_code}}\"\n",
+         max-time = {}\n",
         quote(request.url),
         quote(request.header),
         quote(request.body),
@@ -33,6 +36,20 @@ pub fn post(request: &Post) -> (u16, String) {
     if request.direct {
         config.push_str("noproxy = \"*\"\n");
     }
+    run(&config)
+}
+
+/// reads an address on our own network, skipping any configured proxy.
+pub fn get(url: &str, seconds: u32) -> (u16, String) {
+    run(&format!(
+        "url = {}\nmax-time = {seconds}\nnoproxy = \"*\"\nmax-filesize = {MAX_ANSWER}\n",
+        quote(url)
+    ))
+}
+
+/// runs curl with these settings.
+fn run(config: &str) -> (u16, String) {
+    let config = format!("{config}write-out = \"\\n%{{http_code}}\"\n");
     let started = Command::new("curl")
         // -q must come first: it stops a stray .curlrc from changing anything
         .args(["-q", "--silent", "--proto", "=https,http", "--config", "-"])

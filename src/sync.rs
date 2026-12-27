@@ -7,6 +7,7 @@ use crate::date::{local_now, unix_now};
 use std::time::{Duration, Instant};
 use crate::config::Config;
 use crate::loans::refresh;
+use crate::ollama::{NO_ANSWER, Ollama};
 use crate::crypto::open;
 use crate::sqlite::Db;
 use crate::demo;
@@ -19,14 +20,24 @@ const BACKFILL_FOR: i64 = 6 * 60 * 60;
 /// wait this long before retrying a nightly run that hit an outage
 const RETRY_AFTER: Duration = Duration::from_secs(30 * 60);
 
+/// how long to believe whether the local model's server is up
+const KNOCK_EVERY: Duration = Duration::from_secs(20);
+
+/// a look at the local model's server: when, which one, and its models or why there are none.
+type Knock = (Instant, Ollama, Result<Vec<String>, String>);
+
 /// what every thread shares.
 pub struct App {
     pub config: Config,
     db: Mutex<Db>,
     /// held for a whole sync, so two can't run at once
     syncing: Mutex<()>,
+    /// the local model in use, if there is one
+    ai: Mutex<Option<Ollama>>,
     /// why the local model isn't working, empty when it is
     ai_error: Mutex<String>,
+    /// the last look at its server
+    knocked: Mutex<Option<Knock>>,
 }
 
 /// how a sync went.
@@ -40,8 +51,10 @@ pub struct Outcome {
 
 impl App {
     /// bundles the settings and database.
-    pub fn new(config: Config, db: Db) -> App {
+    pub fn new(config: Config, db: Db, ai: Option<Ollama>) -> App {
         App {
+            ai: Mutex::new(ai),
+            knocked: Mutex::default(),
             config,
             db: Mutex::new(db),
             syncing: Mutex::new(()),
@@ -52,6 +65,42 @@ impl App {
     /// the database. a panic elsewhere rolls back in sqlite, so the lock stays usable.
     pub fn db(&self) -> MutexGuard<'_, Db> {
         self.db.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// the local model in use, if there is one.
+    pub fn ai(&self) -> Option<Ollama> {
+        self.ai
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// switches to another local model, or to none.
+    pub fn set_ai(&self, ai: Option<Ollama>) {
+        *self.ai.lock().unwrap_or_else(PoisonError::into_inner) = ai;
+        self.set_ai_error("");
+        *self.knocked.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// the models on a server, or why it can't be reached. every page asks this, so the answer
+    /// is kept for a moment, and only one thread at a time goes to look.
+    pub fn knock(&self, ai: &Ollama) -> Result<Vec<String>, String> {
+        let mut last = self.knocked.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, whose, found)) = &*last
+            && whose.url == ai.url
+            && at.elapsed() < KNOCK_EVERY
+        {
+            return found.clone();
+        }
+        let found = ai.models();
+        // it was off and is back. without the error the worker tries again at once. a server that
+        // was up all along is only slow, and gets its full rest
+        let was_up = matches!(&*last, Some((_, _, Ok(_))));
+        if found.is_ok() && !was_up && self.ai_error().starts_with(NO_ANSWER) {
+            self.set_ai_error("");
+        }
+        *last = Some((Instant::now(), ai.clone(), found.clone()));
+        found
     }
 
     /// why the local model isn't working, empty when it is.

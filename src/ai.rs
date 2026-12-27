@@ -8,6 +8,8 @@ use crate::date::{Day, format, local_now, month_start, parse, unix_now};
 use crate::facts::{Fact, Span, find, to_json};
 use std::time::{Duration, Instant};
 use crate::json::{Json, obj};
+use crate::store::{meta, set_meta};
+use crate::config::Config;
 use crate::own::Names;
 use crate::sync::App;
 use crate::sqlite::Db;
@@ -23,6 +25,33 @@ const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 const RECAP_EVERY: i64 = 2 * 60;
 const MAX_HEADLINE: usize = 160;
 const UNSURE: &str = "unsure";
+
+/// where the settings page's choice is kept
+const SETTING: &str = "ollama";
+
+/// the model to use: what the settings page saved, or else what `.env` says.
+pub fn chosen(db: &Db, config: &Config) -> Result<Option<Ollama>, String> {
+    let saved = meta(db, SETTING)?.and_then(|text| Json::parse(&text).ok());
+    let Some(saved) = saved else {
+        return Ok(config.ai.clone());
+    };
+    let [url, model] = ["url", "model"].map(|name| saved.get(name).str().unwrap_or_default());
+    // empty means it was turned off, also when .env names one. checked again, because the
+    // rules may have become stricter since it was saved
+    Ok(Ollama::new(url, model).ok())
+}
+
+/// keeps the settings page's choice. the same as `.env` is no choice, so later edits there count.
+pub fn choose(db: &Db, config: &Config, ai: Option<&Ollama>) -> Result<(), String> {
+    if ai == config.ai.as_ref() {
+        return db
+            .run("DELETE FROM meta WHERE key = ?", &[SETTING.into()])
+            .map(|_| ());
+    }
+    let (url, model) = ai.map_or(("", ""), |ai| (&*ai.url, &*ai.model));
+    let choice = obj([("url", url.into()), ("model", model.into())]);
+    set_meta(db, SETTING, &choice.to_string())
+}
 
 /// a merchant plaid couldn't place.
 struct Merchant {
@@ -417,14 +446,25 @@ pub fn understand(
 }
 
 /// runs forever, doing whatever ai work is waiting.
-pub fn work(app: &App, ai: &Ollama) {
+pub fn work(app: &App) {
     let mut wait_until: Option<Instant> = None;
+    let mut last = None;
     loop {
-        if wait_until.is_none_or(|until| Instant::now() >= until) {
+        // read again each time, because the settings page can change it
+        let now = app.ai();
+        if now != last {
+            wait_until = None;
+            last.clone_from(&now);
+        }
+        if let Some(ai) = &now
+            && (app.ai_error().is_empty() || wait_until.is_none_or(|until| Instant::now() >= until))
+        {
             match sort_merchants(app, ai).and_then(|busy| match busy {
                 true => Ok(true),
                 false => recap(app, ai).map(|()| false),
             }) {
+                // the answer is about a model that isn't in use anymore
+                _ if app.ai() != now => continue,
                 Ok(busy) => {
                     app.set_ai_error("");
                     wait_until = None;

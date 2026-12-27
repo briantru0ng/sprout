@@ -120,3 +120,16 @@ def test_older_database_gets_the_column(app: App) -> None:
     app.start()
     app.post("/api/account/type", {"account": "chk", "type": "savings"})
     assert types(app) == {"chk": ("checking", "savings"), "sav": ("savings", None)}
+
+
+def test_unsorted_deposits_are_named(app: App) -> None:
+    """money nobody has explained isn't income, but the cash flow page can say how much there is."""
+    app.plaid.add("checkingbank", added=[
+        tx("odd", "chk", -40, 0, "Mystery", "OTHER_OTHER"), tx("friend", "chk", -30, 0, "Venmo", "TRANSFER_IN_TRANSFER_IN_FROM_APPS"),
+        tx("pay", "chk", -500, 0, "Job", "INCOME_SALARY"), tx("buy", "chk", 20, 0, "Shop", "FOOD_AND_DRINK_COFFEE")])
+    app.connect("checkingbank", ["1111", "2222"])
+    home = app.get("/api/home")
+    assert (home["income"], home["unsorted_in"]) == (50000, 7000)
+    app.post("/api/category", {"ids": ["odd"], "category": "income"})
+    home = app.get("/api/home")
+    assert (home["income"], home["unsorted_in"]) == (54000, 3000)

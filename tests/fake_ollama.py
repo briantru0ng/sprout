@@ -15,6 +15,7 @@ class FakeOllama:
         self.requests: list[dict[str, Any]] = []
         self.known: dict[str, str] = {}
         self.status = 200
+        self.installed = ["test-model", "other:latest", "far:cloud"]
         self.replies: dict[str, Reply] = {"answers": self.sort, "headline": self.summarize, "kind": self.search}
         self.search_result: Any = {}
 
@@ -34,12 +35,20 @@ class FakeOllama:
         """requests of one kind."""
         return [r for r in self.requests if field in r["format"]["properties"]]
 
-    def start(self) -> str:
-        """serves on a free local port and returns its address."""
+    def start(self, port: int = 0) -> str:
+        """serves on a local port, a free one unless named, and returns its address."""
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
-            """answers /api/chat and stays quiet."""
+            """answers /api/chat and /api/tags, and stays quiet."""
+
+            def do_GET(self) -> None:
+                """lists the installed models."""
+                data = dumps({"models": [{"name": name} for name in fake.installed]}).encode()
+                self.send_response(200 if self.path == "/api/tags" else 404)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
 
             def do_POST(self) -> None:
                 """reads a chat request, answers with json inside the message."""
@@ -58,6 +67,6 @@ class FakeOllama:
             def log_message(self, *_: Any) -> None:
                 """no request log."""
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         Thread(target=server.serve_forever, daemon=True).start()
         return f"http://127.0.0.1:{server.server_port}"

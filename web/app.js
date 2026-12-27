@@ -12,8 +12,6 @@ const loaner = document.getElementById("loan");
 const exact = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const whole = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 let categories = [];
-// the local model's name, or null when there isn't one
-let model = null;
 // bumped on every page change, so a slow answer can't overwrite a newer page
 let visit = 0;
 // just past the hour after which the server ends an idle session
@@ -138,8 +136,8 @@ function lock({ login, enrolled, code }) {
   visit += 1;
   clearTimeout(idle);
   categories = [];
-  model = null;
   isLookOpen = false;
+  aiTab(false);
   for (const dialog of document.querySelectorAll("dialog")) {
     dialog.returnValue = "";
     if (dialog.open) dialog.close();
@@ -345,7 +343,6 @@ function worthKnowing({ headline, facts }) {
 
 /** a box for questions in plain words. */
 function asking() {
-  if (!model) return null;
   const answer = el("div", { "aria-live": "polite" });
   const submit = async (event) => {
     event.preventDefault();
@@ -668,7 +665,7 @@ async function home(query) {
   const change = data.net_worth_before === null ? "Change shows after a full month"
     : `${dollars(Math.abs(data.net_worth - data.net_worth_before))} ${data.net_worth < data.net_worth_before ? "down" : "up"} since the month began`;
   const saved = data.income - data.spent;
-  return [heading("Dashboard", months("home", data)), asking(), stillLoading(data),
+  return [heading("Dashboard", months("home", data)), stillLoading(data),
     tiles([
       ["growth", "Net worth", money(data.net_worth), change],
       ["wallet", "Cash after cards", money(data.cash - data.owed), "In the bank, less what cards are owed"],
@@ -1156,7 +1153,21 @@ function flowChart(data) {
     }).observe(box);
   }
   return el("section", { class: "card" }, el("h2", {}, icon("flow"), "Where the money went"),
-    columns ? box : el("p", { class: "quiet" }, "No money in or out this month."));
+    columns ? box : el("p", { class: "quiet" }, "No money in or out this month."), shortfall(data));
+}
+
+/** says why the picture needed more money than came in. saving a lot does that too, without overspending. */
+function shortfall(data) {
+  const aside = setAside(data);
+  const gap = data.spent + aside - data.income;
+  if (gap <= 0) return null;
+  const over = data.spent - data.income;
+  const why = over <= 0 ? `You spent less than came in, but moved ${money(aside)} to savings, which is more than the ${money(-over)} that was left.`
+    : `You spent ${money(over)} more than came in${aside > 0 ? ` and moved ${money(aside)} to savings` : aside < 0 ? ` and took ${money(-aside)} out of savings` : ""}.`;
+  return el("div", { class: "why" }, el("p", {}, el("strong", {}, `Beyond income: ${money(gap)}`)),
+    el("p", { class: "quiet" }, `${why} The difference came from money you already had, or is on a card you haven't paid yet.${data.next ? "" : " Pay that arrives later this month will shrink it."}`),
+    data.unsorted_in > 0 ? el("p", { class: "quiet" }, `Another ${money(data.unsorted_in)} arrived that isn't counted as income, because Sprout can't tell what it is. If it was income, `,
+      el("a", { href: link("activity", { month: data.month }) }, "file it that way"), ".") : null);
 }
 
 /** sorts the month into sources, groups and categories, so both ends of the picture add up. */
@@ -1341,7 +1352,7 @@ function typePicker(account) {
 
 /** the accounts page. */
 async function accounts() {
-  const [data, ai] = await Promise.all([ask("/api/accounts"), ask("/api/ai")]);
+  const data = await ask("/api/accounts");
   synced(data.banks);
   const states = {
     ok: (bank) => bank.synced_at ? `Synced ${when(bank.synced_at)}` : "Loading for the first time",
@@ -1363,10 +1374,7 @@ async function accounts() {
     })))));
   return [el("div", { class: "bank-head bank" }, el("div", { class: "grow" }, el("h1", {}, "Accounts"),
     el("p", { class: "quiet" }, `${data.banks.length} bank connection${data.banks.length === 1 ? "" : "s"} used. Plaid's free plan allows 10 in total, and disconnecting doesn't give one back.`)),
-  el("div", { class: "buttons" }, el("a", { href: "/api/export.csv", class: "button", download: true }, icon("download"), "Download everything as CSV"), el("a", { class: "button-link", href: "/connect" }, icon("plus"), "Connect a bank"))), banks,
-  ai.model ? el("section", { class: "card" }, el("h2", {}, icon("sparkle"), "Local AI"), ai.error
-    ? el("p", { class: "alert" }, `${ai.model} isn't working: ${ai.error}. Sprout tries again every 10 minutes, and everything else works without it.`)
-    : el("p", { class: "quiet" }, `${ai.model} sorts merchants your bank couldn't, writes the monthly summary and reads your questions. It runs on your own network.`)) : null];
+  el("div", { class: "buttons" }, el("a", { href: "/api/export.csv", class: "button", download: true }, icon("download"), "Download everything as CSV"), el("a", { class: "button-link", href: "/connect" }, icon("plus"), "Connect a bank"))), banks];
 }
 
 /** a loan's own name, or its place on the bill. */
@@ -1618,6 +1626,11 @@ function arrange() {
     const place = (item) => saved.includes(item.hash) ? saved.indexOf(item.hash) : saved.length;
     if (saved.length) nav.append(...items().sort((a, b) => place(a) - place(b)));
   } catch {}
+  /** the page beside this one, past any that isn't showing. */
+  const beside = (item, way) => {
+    do item = item[way]; while (item?.hidden);
+    return item;
+  };
   const save = () => {
     try { localStorage.setItem("pages", JSON.stringify(items().map((item) => item.hash))); } catch {}
   };
@@ -1656,8 +1669,8 @@ function arrange() {
       return isRow ? box.left + box.width / 2 : box.top + box.height / 2;
     };
     // the others step around the held one. moving it instead would end a touch
-    while (held.nextElementSibling && at > middle(held.nextElementSibling)) nav.insertBefore(held.nextElementSibling, held);
-    while (held.previousElementSibling && at < middle(held.previousElementSibling)) nav.insertBefore(held.previousElementSibling, held.nextElementSibling);
+    for (let next; (next = beside(held, "nextElementSibling")) && at > middle(next);) held.before(next);
+    for (let last; (last = beside(held, "previousElementSibling")) && at < middle(last);) held.after(last);
   });
   document.addEventListener("pointerup", drop);
   document.addEventListener("pointercancel", drop);
@@ -1675,8 +1688,8 @@ function arrange() {
     if (!item || !event.altKey || !(isBack || event.key === "ArrowDown" || event.key === "ArrowRight")) return;
     // the browser would go back a page
     event.preventDefault();
-    if (isBack) item.previousElementSibling?.before(item);
-    else item.nextElementSibling?.after(item);
+    if (isBack) beside(item, "previousElementSibling")?.before(item);
+    else beside(item, "nextElementSibling")?.after(item);
     item.focus();
     save();
   });
@@ -1687,13 +1700,110 @@ function arrange() {
 }
 arrange();
 
+/** the local ai's page is only in the side bar while its server answers. */
+const aiTab = (isUp) => { document.querySelector('nav [href="#ai"]').hidden = !isUp; };
+
+/** looks for the local ai. the page doesn't wait, because a machine that is off takes seconds to give up on. */
+async function findAi() {
+  const mine = visit;
+  try {
+    const { up } = await ask("/api/ai");
+    if (mine === visit) aiTab(up);
+  } catch {
+    // signing out in between is fine, and the page itself reports a lost connection
+  }
+}
+
+/** how the local ai is doing, in one line. */
+function aiState(ai) {
+  if (!ai.url) return el("p", { class: "quiet" }, "Not connected. Everything else works without it.");
+  if (!ai.up) return el("p", { class: "alert" }, `Can't reach it: ${ai.error}. Check that Ollama is running and accepts connections from other machines.`);
+  if (ai.error) return el("p", { class: "alert" }, `${ai.model} isn't working: ${ai.error}. Sprout tries again within 10 minutes.`);
+  return el("p", { class: "quiet" }, `Connected to ${ai.model} at ${ai.url}.`);
+}
+
+/** the local ai's page: a question box, and what it did this month. */
+async function ai() {
+  const [state, data] = await Promise.all([ask("/api/ai"), month("")]);
+  aiTab(state.up);
+  const title = heading("Local AI", el("a", { class: "button", href: "#settings" }, icon("sliders"), "Connection"));
+  if (!state.up) return [title, el("section", { class: "card" }, aiState(state))];
+  const { headline } = data?.insights ?? {};
+  return [title, asking(),
+    el("section", { class: "card" }, el("h2", {}, icon("sparkle"), "This month"),
+      headline ? el("p", { class: "headline" }, headline) : el("p", { class: "quiet" }, "No summary yet. It writes one once there are a few things worth knowing.")),
+    el("section", { class: "card" }, el("h2", {}, icon("tag"), "What it sorted"),
+      data?.guesses.length ? el("ul", { class: "look" }, guessed(data.guesses)) : el("p", { class: "quiet" }, "Nothing waiting for you. Merchants your bank couldn't place show up here once it has sorted them.")),
+    el("section", { class: "card" }, el("h2", {}, icon("server"), "How it's doing"), aiState(state),
+      el("p", { class: "quiet" }, "It runs on your own network and never supplies a number. Every figure comes from your transactions."))];
+}
+
+/** the colours to choose from, by the name in the style sheet. */
+const PALETTES = [["sprout", "Sprout"], ["ocean", "Ocean"], ["dusk", "Dusk"], ["clay", "Clay"]];
+const MODES = [["auto", "Match device", "device"], ["light", "Light", "sun"], ["dark", "Dark", "moon"]];
+
+/** a row of buttons where one look is chosen. */
+function lookPicker(kind, label, choices) {
+  const buttons = choices.map(([value, name, picture]) => el("button", { type: "button", onclick: () => {
+    const change = () => { setLook(kind, value); mark(); };
+    // the browser fades between a picture of the old page and the new one. without that it just switches
+    if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) change();
+    else document.startViewTransition(change);
+  } }, picture ? icon(picture) : el("span", { class: "swatch", "data-palette": value, "aria-hidden": "true" }), name));
+  const mark = () => buttons.forEach((button, at) => button.setAttribute("aria-pressed", String(choices[at][0] === worn(kind))));
+  mark();
+  return el("div", { class: "setting" }, el("span", {}, label), switcher(label, buttons));
+}
+
+/** where to find the local ai. it is saved even when nothing answers, since that machine may be asleep. */
+function aiForm(state) {
+  const url = el("input", { type: "text", id: "ai-url", value: state.url, placeholder: "http://100.64.0.5:11434", maxlength: 200, required: true, autocomplete: "off", autocapitalize: "none", spellcheck: "false" });
+  const model = el("input", { type: "text", id: "ai-model", value: state.model, placeholder: "qwen3.5:9b", maxlength: 200, list: "ai-models", autocomplete: "off", autocapitalize: "none", spellcheck: "false" });
+  const problem = el("p", { class: "alert", role: "alert" });
+  const save = async (body, button) => {
+    button.disabled = true;
+    problem.textContent = "";
+    try {
+      const next = await ask("/api/ai", body);
+      aiTab(next.up);
+      // only this card is drawn again. leaving the page while it looked is fine too
+      card.replaceWith(aiForm(next));
+    } catch (error) {
+      problem.textContent = error.locked ? "" : error.message;
+      button.disabled = false;
+    }
+  };
+  const card = el("section", { class: "card" }, el("h2", {}, icon("sparkle"), "Local AI"),
+    el("p", { class: "quiet" }, "Connect an Ollama server on your own network. It sorts merchants your bank couldn't, sums up the month and reads your questions. Its page is in the side bar while it answers."),
+    el("form", { class: "connection", onsubmit: (event) => { event.preventDefault(); save({ url: url.value, model: model.value }, event.submitter); } },
+      el("label", { for: "ai-url" }, "Address"), url,
+      el("label", { for: "ai-model" }, "Model"), model, el("datalist", { id: "ai-models" }, state.models.map((name) => el("option", { value: name }))),
+      el("div", { "aria-live": "polite" }, aiState(state)), problem,
+      el("div", { class: "buttons" }, el("button", { class: "main" }, state.url ? "Save and check" : "Connect"),
+        state.url ? el("button", { type: "button", onclick: ({ currentTarget }) => save({ url: "", model: "" }, currentTarget) }, "Turn off") : null)));
+  return card;
+}
+
+/** the settings page. the themes show at once, because a machine that is off takes seconds to give up on. */
+function settings() {
+  const waiting = el("section", { class: "card" }, el("h2", {}, icon("sparkle"), "Local AI"), el("p", { class: "quiet" }, "Looking for it…"));
+  ask("/api/ai").then((state) => {
+    aiTab(state.up);
+    waiting.replaceWith(aiForm(state));
+  }).catch((error) => waiting.append(el("p", { class: "alert" }, error.message)));
+  return [heading("Settings"),
+    el("section", { class: "card" }, el("h2", {}, icon("palette"), "Theme"),
+      lookPicker("theme", "Light or dark", MODES), lookPicker("palette", "Colors", PALETTES), el("p", { class: "quiet" }, "Kept on this device only.")),
+    waiting];
+}
+
 /** draws the page the address names. */
 async function show() {
   const mine = ++visit;
   const { page, query } = where();
-  const pages = { home, look, goals, loans, worth, flow, budget, activity, accounts };
+  const pages = { home, look, goals, loans, worth, flow, budget, activity, accounts, ai, settings };
   const name = page in pages ? page : "home";
-  for (const item of document.querySelectorAll("nav a")) {
+  for (const item of document.querySelectorAll("nav a, .session a")) {
     if (item.hash === `#${name}`) {
       item.setAttribute("aria-current", "page");
       // on a phone the bar is wider than the screen
@@ -1702,27 +1812,17 @@ async function show() {
     else item.removeAttribute("aria-current");
   }
   try {
-    if (!categories.length) [categories, { model }] = await Promise.all([ask("/api/categories"), ask("/api/ai")]);
+    if (!categories.length) categories = await ask("/api/categories");
     signedIn(true);
     const content = await pages[name](query);
-    if (mine === visit) main.replaceChildren(...[content].flat(Infinity).filter(Boolean));
+    if (mine !== visit) return;
+    main.replaceChildren(...[content].flat(Infinity).filter(Boolean));
+    // these two have just asked for themselves
+    if (!["ai", "settings"].includes(name)) findAi();
   } catch (error) {
     if (mine === visit) main.replaceChildren(el("p", { class: "alert" }, error.message));
   }
 }
-
-/** names the button after the mode the page is in. */
-function themeButton() {
-  document.getElementById("theme").replaceChildren(icon(isDark() ? "moon" : "sun"), el("span", {}, isDark() ? "Dark mode" : "Light mode"));
-}
-document.getElementById("theme").addEventListener("click", () => {
-  const change = () => { switchTheme(); themeButton(); };
-  // the browser fades between a picture of the old page and the new one. without that it just switches
-  if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) return change();
-  document.startViewTransition(change);
-});
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", themeButton);
-themeButton();
 
 // plain buttons, so that enter in the amount box saves instead of pressing the first one
 for (const button of document.querySelectorAll("dialog .cancel")) button.addEventListener("click", () => button.closest("dialog").close(""));

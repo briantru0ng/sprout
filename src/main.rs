@@ -58,17 +58,19 @@ fn run() -> Result<(), String> {
         let address = plaid::redirect_uri(&config);
         println!("🔗 REDIRECT: allow {address} in plaid's dashboard");
     }
-    let app = Arc::new(App::new(config, db));
+    let model = ai::chosen(&db, &config)?;
+    let app = Arc::new(App::new(config, db, model));
     if app.config.demo {
         demo::prepare(&app)?;
     }
     let scheduled = Arc::clone(&app);
     thread::spawn(move || schedule(&scheduled));
-    if let Some(ai) = app.config.ai.clone() {
+    if let Some(ai) = app.ai() {
         println!("🧠 AI: using {} at {}", ai.model, ai.url);
-        let helped = Arc::clone(&app);
-        thread::spawn(move || ai::work(&helped, &ai));
     }
+    // always there, because the settings page can turn the model on later
+    let helped = Arc::clone(&app);
+    thread::spawn(move || ai::work(&helped));
     http::serve(
         &listener,
         Arc::new(move |request| api::handle(&app, request)),

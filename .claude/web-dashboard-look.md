@@ -12,9 +12,9 @@ pages down the left and white cards on the right.
   `drawHistory` the month by month columns
 
 ## Behavior
-- light or dark follows the device until the button in the side bar is pressed. `web/theme.js` keeps
-  the choice on that device. the button names the mode you are in, not the one it switches to
-- pressing it fades the whole page over with a view transition, except when the device asks for
+- light or dark follows the device until one is chosen in settings. there are four colour themes too.
+  `web/theme.js` keeps both choices on that device
+- choosing one fades the whole page over with a view transition, except when the device asks for
   less motion
 - the pages can be dragged into another order, kept on that device. `arrange` does it with pointer events,
   because html's own dragging doesn't work by touch. a finger has to rest first, since sliding scrolls
@@ -31,8 +31,10 @@ pages down the left and white cards on the right.
   can't be ticked, because their question is about two sides
 - signing in and setting up the authenticator share one frame, `door`: a green panel beside the form, or
   above it on a phone. its sprouts are drawn by script
-- the flow picture always balances: overspending adds a "Beyond income" source, and a group
-  with net refunds becomes a "Refunds" source
+- the flow picture always balances: spending and saving more than came in adds a "Beyond income" source, and
+  a group with net refunds becomes a "Refunds" source
+- `shortfall` says under it why. saving a lot causes it without overspending, and so do deposits nobody has
+  sorted, which `/api/home` adds up as `unsorted_in`
 - it also shows money moved into savings, see `savings-money-set-aside.md`
 - each spending group keeps one colour everywhere. the net worth page reuses the same colours for
   kinds of account. green means money in or kept
@@ -43,11 +45,14 @@ pages down the left and white cards on the right.
   names are cut to two lines there. the dialog shows the whole name
 - the policy in `src/http.rs` blocks outside files, web fonts and inline styles, so icons are
   drawn by script and widths are set through `node.style`
-- each colour is one `light-dark()` pair, so the button and the device use the same list
+- a theme changes the page, cards, buttons and `--mark`. the group colours, `--leaf` and `--in` stay, so a chart
+  reads the same in each and green still means money in. text in every theme has a contrast of 4.5 or more
+- each colour is one `light-dark()` pair, so your choice and the device use the same list
 - `theme.js` is a plain script in the head, because a module runs too late and dark would flash white
 - a file added to `web/` also needs a route in `src/api.rs`
 - colour never stands alone: a name or icon is always beside it
 - cancel buttons in a dialog are `type="button"`, or enter would press them
-- only pages with real data behind them get a place in the side bar
+- only pages with real data behind them get a place in the side bar. settings sits below them, and the local ai
+  page is there only while its server answers. hidden pages keep their place when the others are dragged
 
 _Updated: 2026-12-26_

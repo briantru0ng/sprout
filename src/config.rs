@@ -1,7 +1,7 @@
 //! settings from the environment, checked once at startup.
 
 use crate::crypto::{Key, derive, parse_key};
-use crate::ollama::Ollama;
+use crate::ollama::{MODEL, Ollama};
 use std::env::var;
 use std::path::Path;
 
@@ -26,7 +26,7 @@ pub struct Config {
     pub plaid_url: String,
     pub plaid_client: String,
     pub plaid_secret: String,
-    /// the local model, if there is one
+    /// the local model named in `.env`. the settings page can replace it
     pub ai: Option<Ollama>,
 }
 
@@ -126,7 +126,7 @@ impl Config {
             return Err("ALLOWED_LOGINS has no logins in it".into());
         }
         let ai = match need("OLLAMA_URL") {
-            Ok(url) => Some(Ollama::new(&url, &or("OLLAMA_MODEL", "qwen3.5:9b"))?),
+            Ok(url) => Some(Ollama::new(&url, &or("OLLAMA_MODEL", MODEL))?),
             Err(_) => None,
         };
         // the app used to be called stash, and settings from then still work

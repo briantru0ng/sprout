@@ -12,11 +12,13 @@ use crate::http::{Request, Response};
 use crate::crypto::{open, seal};
 use crate::json::{Json, obj};
 use crate::config::Config;
+use crate::ollama::{MODEL, Ollama};
 use crate::ai::understand;
 use crate::trends::trends;
 use crate::worth::worth;
 use crate::plan;
 use crate::own;
+use crate::ai;
 use crate::sync::App;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -336,6 +338,7 @@ fn write(app: &Arc<App>, request: &Request) -> Answer {
         "/api/transfer" => decide_transfer(app, &body),
         "/api/guesses" => accept_guesses(app, &body),
         "/api/ask" => ask(app, &body),
+        "/api/ai" => set_ai(app, &body),
         "/api/link/token" => start_link(app, &body),
         "/api/link/finish" => finish_link(app, &body),
         "/api/disconnect" => disconnect(app, &body),
@@ -728,10 +731,57 @@ fn decide_transfer(app: &App, body: &Json) -> Answer {
     }
 }
 
-/// which model is in use and whether it's answering. the model is null when ai is off.
+/// the local model, whether its server answers right now, and whether its work is going well.
+/// looking can take a few seconds when that machine is off.
 fn ai_status(app: &App) -> Json {
-    let model = app.config.ai.as_ref().map(|ai| ai.model.as_str());
-    obj([("model", model.into()), ("error", app.ai_error().into())])
+    let Some(ai) = app.ai() else {
+        return obj([
+            ("url", "".into()),
+            ("model", Json::Null),
+            ("up", false.into()),
+            ("models", Json::Arr(vec![])),
+            ("error", "".into()),
+        ]);
+    };
+    let found = app.knock(&ai);
+    let error = match &found {
+        Err(error) => error.clone(),
+        Ok(models) if !ai.is_among(models) => format!(
+            "{} isn't installed there. Run: ollama pull {}",
+            ai.model, ai.model
+        ),
+        Ok(_) => app.ai_error(),
+    };
+    let up = found.is_ok();
+    let models = found.unwrap_or_default().into_iter().map(Json::from);
+    obj([
+        ("url", ai.url.into()),
+        ("model", ai.model.into()),
+        ("up", up.into()),
+        ("models", models.collect::<Vec<_>>().into()),
+        ("error", error.into()),
+    ])
+}
+
+/// connects a local model, or turns it off when the address is empty. it is saved even if its
+/// server doesn't answer, because that machine may only be asleep.
+fn set_ai(app: &App, body: &Json) -> Answer {
+    let [url, model] = ["url", "model"].map(|name| body.get(name).str().unwrap_or_default().trim());
+    let ai = if url.is_empty() {
+        None
+    } else {
+        match Ollama::new(url, if model.is_empty() { MODEL } else { model }) {
+            Ok(ai) => Some(ai),
+            Err(reason) => return refuse(400, &format!("{reason}.")),
+        }
+    };
+    ai::choose(&app.db(), &app.config, ai.as_ref())?;
+    match &ai {
+        Some(ai) => println!("🧠 AI: using {} at {}", ai.model, ai.url),
+        None => println!("🧠 AI: turned off"),
+    }
+    app.set_ai(ai);
+    Ok(ai_status(app))
 }
 
 /// turns the guesses on screen into lasting rules.
@@ -762,14 +812,14 @@ fn ask(app: &App, body: &Json) -> Answer {
     if question.chars().count() > MAX_QUESTION {
         return refuse(400, "That question is too long.");
     }
-    let Some(ai) = &app.config.ai else {
+    let Some(ai) = app.ai() else {
         return refuse(
             404,
-            "Questions need a local model. Set OLLAMA_URL to turn them on.",
+            "Questions need a local model. Connect one in Settings.",
         );
     };
     let names = Names::load(&app.db())?;
-    match understand(ai, question, local_now().0, &names) {
+    match understand(&ai, question, local_now().0, &names) {
         Ok(Some(search)) => Ok(report::answer(&app.db(), &search, &names)?),
         Ok(None) => refuse(
             400,

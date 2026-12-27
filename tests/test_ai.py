@@ -7,6 +7,7 @@ from datetime import timedelta
 from fake_plaid import TODAY, account, tx
 from time import sleep, time
 from pathlib import Path
+from socket import socket
 from json import loads
 from typing import Any
 from pytest import fixture, mark
@@ -161,7 +162,7 @@ def test_everything_works_without_ollama(app: Any) -> None:
     app.ollama.status = 404
     load(app, [lost("a", 12, "Pho Spot")])
     status = until(lambda: (s := app.get("/api/ai"))["error"] and s)
-    assert status == {"model": "test-model", "error": "ollama answered 404: model not found"}
+    assert (status["up"], status["model"], status["error"]) == (True, "test-model", "ollama answered 404: model not found")
     assert app.get("/api/home")["spent"] == 1200
     assert "Ollama" in app.post("/api/ask", {"question": "x"}, 502)["error"]
     # it backs off instead of hammering the server
@@ -190,7 +191,7 @@ def test_facts_need_no_model(app: Any) -> None:
     assert seen["headline"] == ""
     assert f"The biggest one-off was $812.50 at Micro Center on {day}." in seen["facts"]
     assert "Bank fees and interest cost you $35.00." in seen["facts"]
-    assert app.get("/api/ai") == {"model": None, "error": ""}
+    assert app.get("/api/ai") == {"url": "", "model": None, "up": False, "models": [], "error": ""}
     app.post("/api/ask", {"question": "x"}, 404)
 
 
@@ -246,6 +247,90 @@ def test_questions_become_searches(app: Any) -> None:
     # the question goes to the model, but none of your transactions do
     sent = str(app.ollama.asked("kind"))
     assert "coffee lately?" in sent and "Wegmans" not in sent
+
+
+def test_connecting_on_the_settings_page(app: Any) -> None:
+    """an address typed in the app is used right away, outlives a restart, and can be turned off."""
+    url = app.env.pop("OLLAMA_URL")
+    app.start()
+    status = app.post("/api/ai", {"url": f" {url}/ ", "model": "test-model"})
+    assert status == {"url": url, "model": "test-model", "up": True, "models": ["test-model", "other:latest"], "error": ""}
+    app.ollama.search_result = {"kind": "spending", "categories": [], "merchant": "", "from": TODAY.isoformat(), "to": TODAY.isoformat()}
+    assert app.post("/api/ask", {"question": "today?"})["total"] == 0
+    app.stop()
+    app.start()
+    assert app.get("/api/ai") == status
+    assert app.post("/api/ai", {"url": "", "model": ""})["model"] is None
+    app.post("/api/ask", {"question": "x"}, 404)
+    # an address in .env works again, until it is turned off in the app
+    app.env["OLLAMA_URL"] = url
+    for expected in [url, ""]:
+        app.stop()
+        app.start()
+        assert app.get("/api/ai")["url"] == expected
+        app.post("/api/ai", {"url": "", "model": ""})
+    # choosing the same as .env follows .env again
+    app.post("/api/ai", {"url": url, "model": "test-model"})
+    assert app.sql("SELECT * FROM meta WHERE key = 'ollama'") == []
+
+
+def test_worker_follows_a_new_connection(app: Any) -> None:
+    """connecting while the app runs starts the sorting without a restart."""
+    app.ollama.known = {"Pho Spot": "food.out"}
+    url = app.env.pop("OLLAMA_URL")
+    app.start()
+    app.plaid.add("visabank", added=[lost("a", 12, "Pho Spot")])
+    app.connect("visabank", ["3333"])
+    app.post("/api/ai", {"url": url, "model": "test-model"})
+    until(lambda: categories(app)["a"] == "food.out")
+
+
+def test_a_missing_model_or_server_is_named(app: Any) -> None:
+    """a server that is off isn't up, and a model that isn't installed says how to get it."""
+    app.start()
+    status = app.post("/api/ai", {"url": app.env["OLLAMA_URL"], "model": "other"})
+    assert (status["up"], status["error"]) == (True, "")
+    status = app.post("/api/ai", {"url": app.env["OLLAMA_URL"], "model": "missing"})
+    assert status["up"] and "ollama pull missing" in status["error"]
+    # nothing listens on port 1. it is saved all the same
+    status = app.post("/api/ai", {"url": "http://127.0.0.1:1", "model": ""})
+    assert (status["url"], status["model"], status["up"]) == ("http://127.0.0.1:1", "qwen3.5:9b", False)
+    assert "no answer" in status["error"]
+    # the bank isn't an ollama server
+    assert "isn't an Ollama server" in app.post("/api/ai", {"url": app.env["PLAID_TEST_URL"], "model": ""})["error"]
+
+
+def test_a_server_that_comes_back_is_used_again(app: Any) -> None:
+    """a machine that was off isn't called broken once it answers, and its work goes on without a long wait."""
+    app.ollama.known = {"Pho Spot": "food.out"}
+    with socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    app.env["OLLAMA_URL"] = f"http://127.0.0.1:{port}"
+    load(app, [lost("a", 12, "Pho Spot")])
+    # the worker has tried and given up for ten minutes
+    until(lambda: "ERROR: ai" in app.process.stdout.readline())
+    assert "no answer" in app.get("/api/ai")["error"]
+    app.ollama.start(port)
+    # whether it is up is remembered for a while
+    until(lambda: app.get("/api/ai")["up"])
+    assert app.get("/api/ai")["error"] == ""
+    until(lambda: categories(app)["a"] == "food.out")
+
+
+def test_settings_page_keeps_data_at_home(app: Any) -> None:
+    """an address off the network, or one that could add a line to curl's settings, changes nothing."""
+    app.start()
+    before = app.get("/api/ai")
+    for url in ["https://ollama.com", "http://8.8.8.8", "http://134744072", "http://0x08080808", 'http://nas\noutput = "x"', "http://nas/x", "nas", "ftp://nas"]:
+        app.post("/api/ai", {"url": url, "model": "test-model"}, 400)
+    for model in ["far:cloud", 'a"b', "a\nb", "x" * 201]:
+        app.post("/api/ai", {"url": before["url"], "model": model}, 400)
+    assert app.get("/api/ai") == before
+    cookie, app.cookie = app.cookie, ""
+    app.post("/api/ai", {"url": "", "model": ""}, 401)
+    app.cookie = cookie
+    assert app.get("/api/ai") == before
 
 
 def test_old_database_is_upgraded(app: Any) -> None:

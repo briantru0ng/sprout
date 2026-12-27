@@ -16,9 +16,9 @@ Your own bank and card accounts in one place, read-only, on your own machine. On
 
 All of these show the built-in demo's made-up data.
 
-**Cash flow:** where each month's money went.
+**Cash flow:** where each month's money went, and what you set aside.
 
-![Cash flow: income splitting into spending groups and what was left over](docs/screenshots/cash-flow.png)
+![Cash flow: income splitting into savings, spending groups and what was left over](docs/screenshots/cash-flow.png)
 
 **Net worth:** cash, retirement, investments and debt, over time and as bars or a pie.
 
@@ -32,15 +32,19 @@ All of these show the built-in demo's made-up data.
 
 ![Goals: a savings account cut into three goals, each with its progress](docs/screenshots/goals.png)
 
+**Loans:** what you owe lenders that can't be connected, and where each payment went.
+
+![Loans: four student loans on one bill, with how each payment was split between them](docs/screenshots/loans.png)
+
 **Transactions:** search every month, or filter by account and group.
 
 ![Transactions: a searchable list with a category for each purchase](docs/screenshots/transactions.png)
 
-**Accounts:** balances, which banks need a new sign-in, and loans you enter yourself.
+**Accounts:** balances, and which banks need a new sign-in.
 
-![Accounts: three banks, one asking for a new sign-in, and a student loan entered by hand](docs/screenshots/accounts.png)
+![Accounts: three banks, one asking for a new sign-in](docs/screenshots/accounts.png)
 
-**Dark mode and phones:** light or dark follows your device until you press the button in the side bar.
+**Dark mode and phones:** light or dark follows your device until you press the button in the side bar. Drag the pages in the side bar into the order you like. On a phone, hold one for a moment first. Each device keeps its own order.
 
 <p>
   <img src="docs/screenshots/dashboard-dark.png" alt="The dashboard in dark mode" width="66%">
@@ -131,11 +135,12 @@ The Net worth page sorts your accounts into cash, retirement, investments, healt
 
 ## Student loans and other debts
 
-Some lenders can't be connected. Federal student loan servicers like MOHELA usually block it. Add those yourself with **Add a loan** on the Accounts page. It doesn't use a Plaid connection.
+Some lenders can't be connected. Federal student loan servicers like MOHELA usually block it. Add those yourself with **Add a loan** on the Loans page. It doesn't use a Plaid connection.
 
-- **Balance:** copy the total from your lender's site, with the day it was true. Update it now and then, because everything after that day is an estimate.
+- **Balance:** copy it from your lender's site, with the day it was true. Update it now and then, because everything after that day is an estimate.
+- **Several loans on one bill:** press "Add another loan on this bill" and give each its own balance and rate. Each payment is split between them by what each still owes, and "How each payment was split" on the page lists what each got. The dialog shows the split as soon as you pick the payment. If your lender splits it another way, type its amounts under "How it gets split" in the dialog. Every payment is then divided in those proportions.
 - **Payments:** pick the payments that go to it, like "MOHELA" from your checking account. Each one that settles after that day lowers the balance at the next sync. It has to have been paid at least once to be on the list.
-- **Interest:** enter a yearly rate and Sprout adds simple interest each day. Leave it empty if none is building up. With several loans at different rates, enter each one, or the total with their average rate. A payment can go to only one of them.
+- **Interest:** enter a yearly rate and Sprout adds simple interest each day. Leave it empty if none is building up.
 - **In your totals:** what you owe comes off your net worth. A linked payment counts as spending once, under Bills, even if your bank calls it a transfer.
 
 ## Budget and trends
@@ -143,6 +148,15 @@ Some lenders can't be connected. Federal student loan servicers like MOHELA usua
 - **Limits:** on the Budget page, set the most you want to spend on a group each month. Sprout warns you when you're heading past it, and the dashboard says when you're over.
 - **Bills:** anything charged three times about a month apart is listed with its next date, and marked if it doesn't arrive.
 - **Trends:** the Cash flow page compares the last 12 months. Once there's enough history, it also compares this year with the same dates last year.
+
+## Money set aside in savings
+
+The Cash flow page shows what you moved into savings each month, and which account got it. It isn't counted as spending.
+
+- **Account type:** Sprout goes by what your bank calls the account. If that's wrong, choose Checking or Savings under its name on the Accounts page. Past months update too.
+- **What counts:** transfers into a savings account, less transfers back out. Moving money between two savings accounts changes nothing.
+- **Pay sent straight to savings:** file it as Income. It then counts as income and as set aside, both at once. Interest works the same way.
+- **Savings at a bank that isn't connected:** file the transfer as "To or from savings" and it shows as "Other savings".
 
 ## Savings goals
 
@@ -154,9 +168,25 @@ Add a goal on the Goals page: a name, an amount, a date if you have one, and whe
 
 This only labels your money. Nothing moves at the bank, and a set amount changes only when you change it.
 
+## Needs a look
+
+This page lists what Sprout can't sort by itself. To file several at once, tick them, or "Select all", then press "Choose category". Possible transfers between two accounts are asked about one by one.
+
+## Transfers
+
+- **To other people:** Venmo, Zelle, wires and the like go in the Transfers group. It counts as spending and can have a limit, like Food or Bills. Banks can't say who the money went to, so Sprout asks: press "I paid someone", or choose a category.
+- **Between your own accounts:** these never count as spending. Each one says where the money came from and where it went, like "From Checking 1234 to Savings 5678", and names the banks when they differ. The two halves show as one line with the amount. If the other half hasn't been found, it says "another account". Most are matched up by themselves. When you file one, you can also say it went to savings, to investments or to a card.
+- **Paying a loan at a connected bank:** the payment counts once, as spending, from the account it left. The loan's own side says "Not counted". Sprout pairs the two by amount and date, even if your bank calls the payment a transfer.
+
+## Changing how something is filed
+
+- **Changing your mind:** file it again. If it was half of a transfer, the match comes back.
+- **"Always do this for…"** covers that merchant's past and future transactions. Ones you filed one by one before keep their choice, and Sprout asks whether to change those too. Matched transfers stay transfers, and "Income" only covers money coming in.
+- **Finding things:** the Transactions page can also list only income, or only your own money moving.
+
 ## Your own categories
 
-When nothing fits, choose "New category…" while filing a purchase, or add one on the Budget page. Each goes inside a group, and counts toward that group's total and limit. "Other" is there for things that belong nowhere else. Removing one puts its purchases back to how they were sorted before.
+When nothing fits, choose "New category…" while filing a purchase, or add one on the Budget page. Each goes inside a group, and counts toward that group's total and limit. Put one under "Money in" and it counts as income, or under "My own money moving" and it's never counted. "Other" is there for things that belong nowhere else. Removing one puts its purchases back to how they were sorted before.
 
 ## Local AI (optional)
 
